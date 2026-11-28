@@ -81,7 +81,9 @@ data class ElementSol(
     val lampe: String = "",
     /** La gélatine posée devant : « 1/2 CTO », « 216 ». */
     val gelatine: String = "",
-    val notes: String = ""
+    val notes: String = "",
+    /** Son numéro sur le plan de feu ; null : donné d'office, dans l'ordre d'ajout. */
+    val numero: Int? = null
 ) {
     val libelle: String
         get() = when {
@@ -119,7 +121,13 @@ data class PlanSol(
     val carte: Boolean = false,
     /** La hauteur sous plafond (ou la plus haute accroche possible), en mètres ; null : pas de limite. */
     val plafond: Double? = null,
-    val notes: String = ""
+    val notes: String = "",
+    /** Vrai : tous les faisceaux s'affichent ; sinon seulement celui du projecteur sélectionné. */
+    val faisceaux: Boolean = false,
+    /** Vrai : modèle, puissance, gélatine et circuit sous chaque projecteur ; sinon son seul numéro. */
+    val details: Boolean = false,
+    /** Vrai : les symboles sont dessinés à leur taille réelle ; sinon à taille fixe, lisible. */
+    val symbolesEchelle: Boolean = false
 ) {
     fun element(id: Long): ElementSol? = elements.firstOrNull { it.identifiant == id }
 

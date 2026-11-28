@@ -154,7 +154,23 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.IntOffset
+import fr.cellule.app.sol.IconeAffichageSol
+import fr.cellule.app.sol.IconeReglagesSol
+import fr.cellule.app.sol.IconeTableauSol
+import fr.cellule.app.sol.IconeTournerSol
+import fr.cellule.app.sol.PaletteSol
+import fr.cellule.core.PlanDeFeu
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -178,13 +194,13 @@ private enum class FeuilleSol { OPTIONS, LISTE, EXPORT, ENVOI, DEMANDE }
 
 private enum class VuePlan(val libelle: String) { DESSUS("Dessus"), CAMERA("Caméra"), COTE("Côté") }
 
-private enum class PanneauSol { AJOUTER, LUMIERE }
+private enum class PanneauSol { AJOUTER, LUMIERE, AFFICHAGE, TABLEAU }
 
 /** L'élément sous le doigt, s'il y en a un — les gens et les machines avant le décor. */
 private fun toucher(plan: PlanSol, vue: VueSol, px: Float, py: Float): ElementSol? {
     val x = vue.versPlanX(px)
     val y = vue.versPlanY(py)
-    val tolerance = (26f / vue.echelle).toDouble()
+    val tolerance = (34f / vue.echelle).toDouble()
     val prioritaires = listOf(TypeElement.COMEDIEN, TypeElement.CAMERA, TypeElement.PROJECTEUR, TypeElement.REPERE)
     val candidats = plan.elements.sortedBy { if (it.type in prioritaires) 0 else 1 }
     return candidats.firstOrNull { e ->
@@ -227,7 +243,7 @@ private fun nouvelElement(type: TypeElement, plan: PlanSol, x: Double, y: Double
             val n = plan.elements.filter { it.type == TypeElement.COMEDIEN }.map { it.nom }.distinct().size + 1
             base.copy(nom = "Rôle $n", hauteur = Sol.HAUTEUR_VISAGE, rotation = 180.0)
         }
-        TypeElement.PROJECTEUR -> base.copy(hauteur = Sol.HAUTEUR_PROJECTEUR, rotation = 180.0)
+        TypeElement.PROJECTEUR -> base.copy(hauteur = Sol.HAUTEUR_PROJECTEUR, rotation = 180.0, numero = PlanDeFeu.prochainNumero(plan))
         TypeElement.REFLECTEUR -> base.copy(largeur = 1.0, profondeur = 0.05)
         TypeElement.DIFFUSION -> base.copy(largeur = 1.2, profondeur = 0.05)
         TypeElement.DRAPEAU -> base.copy(largeur = 0.6, profondeur = 0.05)
@@ -284,12 +300,29 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
     var renommer by remember { mutableStateOf(false) }
     var supprimer by remember { mutableStateOf(false) }
     var grand by remember { mutableStateOf(false) }
+    /* La sélection multiple (appui long, lasso) ; vide : c'est [selection] qui compte. */
+    var groupe by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    /* Les réglages de l'élément choisi : ouverts par un double-toucher ou par la barre flottante. */
+    var reglagesOuverts by remember { mutableStateOf(false) }
+    /* L'élément choisi dans la palette, qui attend qu'on touche sa place. */
+    var aPoser by remember { mutableStateOf<TypeElement?>(null) }
+    /* L'élément qu'on fait glisser depuis la palette, et où est le doigt. */
+    var glisse by remember { mutableStateOf<Pair<TypeElement, Offset>?>(null) }
+    var origineToile by remember { mutableStateOf(Offset.Zero) }
+    /* Le tracé des murs : le dernier angle posé. */
+    var traceMur by remember { mutableStateOf(false) }
+    var dernierAngle by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    var guideX by remember { mutableStateOf<Double?>(null) }
+    var guideY by remember { mutableStateOf<Double?>(null) }
+    var lasso by remember { mutableStateOf<android.graphics.RectF?>(null) }
+    val vibration = LocalHapticFeedback.current
+    val palette = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) PaletteSol.SOMBRE else PaletteSol.CLAIRE
     var versionTuiles by remember { mutableIntStateOf(0) }
     val contexte = LocalContext.current
     val densite = LocalDensity.current
     val taillePolice = with(densite) { 15.sp.toPx() }
     val metres = reglages.lumiereMetres
-    val hauteurPanneau = LocalConfiguration.current.screenHeightDp.dp * (if (grand) 0.72f else 0.45f)
+    val hauteurPanneau = LocalConfiguration.current.screenHeightDp.dp * (if (grand) 0.72f else 0.4f)
     val couleurRegle = MaterialTheme.colorScheme.primary
     val paysage = LocalPaysage.current
     fun longueur(m: Double) = if (metres) nombreCourt(m, 2) + " m" else nombreCourt(Unites.pieds(m), 1) + " ft"
@@ -307,13 +340,62 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
         plan = p
         version++
     }
-    val poser: (TypeElement) -> Unit = { t ->
-        vue?.let { v ->
-            val n = nouvelElement(t, plan, v.versPlanX(taille.width / 2f), v.versPlanY(taille.height / 2f), reglages)
-            plan = plan.copy(elements = plan.elements + n)
-            selection = n.identifiant
-            panneau = null
+    val poserA: (TypeElement, Double, Double) -> Unit = { t, x, y ->
+        val px = if (plan.aimanter) Sol.caler(x, plan.pasGrille) else x
+        val py = if (plan.aimanter) Sol.caler(y, plan.pasGrille) else y
+        val n = nouvelElement(t, plan, px, py, reglages)
+        plan = plan.copy(elements = plan.elements + n)
+        selection = n.identifiant
+        groupe = emptySet()
+        aPoser = null
+        vibration.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+    val toutFermer: () -> Unit = {
+        reglagesOuverts = false
+        panneau = null
+        deplacer = null
+        fantome = null
+    }
+    /* Les éléments visés par la barre flottante : le groupe, sinon l'élément choisi. */
+    fun cibles(): List<ElementSol> =
+        if (groupe.isNotEmpty()) plan.elements.filter { it.identifiant in groupe } else listOfNotNull(selection?.let { plan.element(it) })
+    val choisir: (List<Long>) -> Unit = { ids ->
+        if (ids.size == 1) {
+            selection = ids.first()
+            groupe = emptySet()
+        } else {
+            selection = null
+            groupe = ids.toSet()
         }
+    }
+    val dupliquer: () -> Unit = {
+        val base = System.currentTimeMillis()
+        var numero = PlanDeFeu.prochainNumero(plan)
+        val copies = cibles().mapIndexed { i, e ->
+            e.copy(identifiant = base + i, x = e.x + 0.5, y = e.y + 0.5, numero = if (e.type == TypeElement.PROJECTEUR) numero++ else null)
+        }
+        plan = plan.copy(elements = plan.elements + copies)
+        choisir(copies.map { it.identifiant })
+    }
+    val tourner90: () -> Unit = {
+        val c = cibles()
+        if (c.isNotEmpty()) {
+            val cx = c.map { it.x }.average()
+            val cy = c.map { it.y }.average()
+            val ids = c.map { it.identifiant }.toSet()
+            plan = plan.copy(elements = plan.elements.map { e ->
+                if (e.identifiant !in ids) e
+                else e.copy(x = cx - (e.y - cy), y = cy + (e.x - cx), rotation = Boussole.normaliser(e.rotation + 90))
+            })
+            version++
+        }
+    }
+    val supprimerChoisis: () -> Unit = {
+        val ids = cibles().map { it.identifiant }.toSet()
+        plan = plan.copy(elements = plan.elements.filterNot { it.identifiant in ids })
+        selection = null
+        groupe = emptySet()
+        reglagesOuverts = false
     }
     val zoom: (Float) -> Unit = { f ->
         vue?.let { v -> vue = zoomer(v, f, Offset(taille.width / 2f, taille.height / 2f), Offset.Zero) }
@@ -333,19 +415,27 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
 
     Dialog(onDismissRequest = fermer, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         /* Le retour du téléphone défait d'abord ce qui est ouvert, puis ferme l'éditeur. */
-        BackHandler(enabled = deplacer != null || selection != null || panneau != null || regle || vuePlan != VuePlan.DESSUS) {
+        BackHandler(enabled = deplacer != null || selection != null || groupe.isNotEmpty() || panneau != null || regle || traceMur || aPoser != null) {
             when {
                 deplacer != null -> {
                     deplacer = null
                     fantome = null
                 }
-                selection != null -> selection = null
+                aPoser != null -> aPoser = null
+                traceMur -> {
+                    traceMur = false
+                    dernierAngle = null
+                }
+                reglagesOuverts && selection != null -> reglagesOuverts = false
                 panneau != null -> panneau = null
-                regle -> {
+                selection != null || groupe.isNotEmpty() -> {
+                    selection = null
+                    groupe = emptySet()
+                }
+                else -> {
                     regle = false
                     pointsRegle = emptyList()
                 }
-                else -> vuePlan = VuePlan.DESSUS
             }
         }
         /* Une fenêtre à part : le filtre du mode rouge s'y applique aussi. */
@@ -408,6 +498,7 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                         Box(
                             m
                                 .clipToBounds()
+                                .onGloballyPositioned { origineToile = it.positionInRoot() }
                                 .onSizeChanged {
                                     taille = it
                                     if (vue == null && it.width > 0) {
@@ -415,87 +506,211 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                     }
                                 }
                                 .pointerInput(Unit) {
+                                    val seuil = viewConfiguration.touchSlop
+                                    var dernierToucher = 0L
+                                    var dernierTouche: Long? = null
                                     awaitEachGesture {
-                                        val premier = awaitFirstDown(requireUnconsumed = false)
+                                        /* Un toucher déjà pris par un bouton posé sur le plan n'est pas pour le plan. */
+                                        val premier = awaitFirstDown()
                                         val v0 = vue ?: return@awaitEachGesture
-                                        geste = true
-                                        /* 0 : glisser le plan ; 1 : déplacer ; 2 : tourner. */
+                                        val bas = premier.position
+                                        val outil = regle || traceMur || aPoser != null
+                                        val sousLeDoigt = if (outil) null else toucher(plan, v0, bas.x, bas.y)
+                                        /* 0 : glisser le plan ; 1 : déplacer ; 2 : tourner ; 3 : allonger par un bout ; 4 : lasso. */
                                         var mode = 0
-                                        var cible: Long? = null
-                                        var departX = 0.0
-                                        var departY = 0.0
-                                        var cumulX = 0f
-                                        var cumulY = 0f
-                                        if (!regle) {
-                                            val choisi = selection?.let { plan.element(it) }
-                                            if (choisi != null) {
-                                                val (hx, hy) = DessinSol.poigneeRotation(choisi, v0)
-                                                if (hypot(premier.position.x - hx, premier.position.y - hy) < 44f) {
-                                                    mode = 2
-                                                    cible = choisi.identifiant
-                                                }
-                                            }
-                                            if (mode == 0) {
-                                                toucher(plan, v0, premier.position.x, premier.position.y)?.let {
-                                                    mode = 1
-                                                    cible = it.identifiant
-                                                    departX = it.x
-                                                    departY = it.y
-                                                    selection = it.identifiant
-                                                    panneau = null
+                                        var bout = 0
+                                        /* Les poignées de l'élément choisi passent avant tout le reste. */
+                                        val choisi = if (outil) null else selection?.let { plan.element(it) }
+                                        if (choisi != null) {
+                                            val (hx, hy) = DessinSol.poigneeRotation(choisi, v0, taillePolice, plan.symbolesEchelle)
+                                            if (hypot(bas.x - hx, bas.y - hy) < 48f) mode = 2
+                                            else if (choisi.type.enTrait) DessinSol.bouts(choisi, v0).forEachIndexed { i, (bx, by) ->
+                                                if (mode == 0 && hypot(bas.x - bx, bas.y - by) < 48f) {
+                                                    mode = 3
+                                                    bout = if (i == 0) -1 else 1
                                                 }
                                             }
                                         }
-                                        var bouge = false
+                                        /* On attend de savoir : un toucher, un appui long, ou un glissé au-delà du seuil. */
+                                        var total = Offset.Zero
+                                        var leve = false
+                                        var deuxDoigts = false
+                                        val attente = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                            while (true) {
+                                                val ev = awaitPointerEvent()
+                                                if (ev.changes.count { it.pressed } >= 2) {
+                                                    deuxDoigts = true
+                                                    break
+                                                }
+                                                val ch = ev.changes.firstOrNull { it.id == premier.id }
+                                                if (ch == null || !ch.pressed) {
+                                                    leve = true
+                                                    break
+                                                }
+                                                total += ch.positionChange()
+                                                if (total.getDistance() > seuil) break
+                                            }
+                                            true
+                                        }
+                                        if (leve) {
+                                            /* Un simple toucher. */
+                                            val px = v0.versPlanX(bas.x)
+                                            val py = v0.versPlanY(bas.y)
+                                            val maintenant = System.currentTimeMillis()
+                                            val double = maintenant - dernierToucher < 350
+                                            val ap = aPoser
+                                            when {
+                                                regle -> pointsRegle = if (pointsRegle.size >= 2) listOf(px to py) else pointsRegle + (px to py)
+                                                traceMur -> if (double) {
+                                                    traceMur = false
+                                                    dernierAngle = null
+                                                } else {
+                                                    var x = px
+                                                    var y = py
+                                                    val d = dernierAngle
+                                                    if (d != null) {
+                                                        /* Les murs s'enchaînent, aimantés aux angles droits. */
+                                                        val r = PlanDeFeu.calerRotation(Sol.rotationVers(d.first, d.second, x, y), 15.0, 6.0)
+                                                        val l = hypot(x - d.first, y - d.second)
+                                                        val (ux, uy) = Sol.direction(r)
+                                                        x = d.first + ux * l
+                                                        y = d.second + uy * l
+                                                    }
+                                                    if (plan.aimanter) {
+                                                        x = Sol.caler(x, plan.pasGrille)
+                                                        y = Sol.caler(y, plan.pasGrille)
+                                                    }
+                                                    if (d != null && hypot(x - d.first, y - d.second) > 0.05) {
+                                                        val mur = ElementSol(
+                                                            maintenant, TypeElement.MUR, (d.first + x) / 2, (d.second + y) / 2,
+                                                            rotation = Boussole.normaliser(Math.toDegrees(atan2(y - d.second, x - d.first))),
+                                                            largeur = hypot(x - d.first, y - d.second), profondeur = 0.15
+                                                        )
+                                                        plan = plan.copy(elements = plan.elements + mur)
+                                                    }
+                                                    dernierAngle = x to y
+                                                }
+                                                ap != null -> poserA(ap, px, py)
+                                                sousLeDoigt != null -> {
+                                                    if (double && dernierTouche == sousLeDoigt.identifiant) reglagesOuverts = true
+                                                    selection = sousLeDoigt.identifiant
+                                                    groupe = emptySet()
+                                                    panneau = null
+                                                }
+                                                else -> {
+                                                    selection = null
+                                                    groupe = emptySet()
+                                                    reglagesOuverts = false
+                                                }
+                                            }
+                                            dernierToucher = maintenant
+                                            dernierTouche = sousLeDoigt?.identifiant
+                                            return@awaitEachGesture
+                                        }
+                                        if (attente == null && !outil) {
+                                            /* Appui long : sélection multiple, ou lasso dans le vide. */
+                                            vibration.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            if (sousLeDoigt != null) {
+                                                val base = if (groupe.isEmpty()) setOfNotNull(selection) else groupe
+                                                val id = sousLeDoigt.identifiant
+                                                choisir((if (id in base) base - id else base + id).toList())
+                                                reglagesOuverts = false
+                                                mode = 1
+                                            } else mode = 4
+                                        } else if (mode == 0 && sousLeDoigt != null && !deuxDoigts) {
+                                            /* On attrape l'élément : il vient sous le doigt, le plan ne bouge pas. */
+                                            mode = 1
+                                            if (sousLeDoigt.identifiant !in groupe) {
+                                                groupe = emptySet()
+                                                selection = sousLeDoigt.identifiant
+                                                panneau = null
+                                            }
+                                            vibration.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                        geste = true
+                                        val mobiles = if (groupe.isNotEmpty()) groupe else setOfNotNull(selection)
+                                        val departs = plan.elements.filter { it.identifiant in mobiles }.associateBy { it.identifiant }
+                                        val prise = sousLeDoigt?.let { departs[it.identifiant] } ?: departs.values.firstOrNull()
+                                        total = Offset.Zero
                                         do {
                                             val evenement = awaitPointerEvent()
                                             val appuyes = evenement.changes.filter { it.pressed }
                                             val v = vue ?: v0
                                             if (appuyes.size >= 2) {
+                                                /* Deux doigts : zoom et déplacement du plan, quoi qu'on ait commencé. */
                                                 vue = zoomer(v, evenement.calculateZoom(), evenement.calculateCentroid(), evenement.calculatePan())
                                                 mode = 0
-                                                cible = null
-                                                bouge = true
+                                                lasso = null
                                             } else if (appuyes.size == 1) {
                                                 val doigt = appuyes[0]
                                                 val d = doigt.positionChange()
                                                 if (d != Offset.Zero) {
-                                                    bouge = true
-                                                    val c = cible
-                                                    when {
-                                                        mode == 1 && c != null -> plan.element(c)?.let { e ->
-                                                            cumulX += d.x
-                                                            cumulY += d.y
-                                                            var nx = departX + cumulX / v.echelle
-                                                            var ny = departY + cumulY / v.echelle
-                                                            /* Aimanté à la grille, si le plan le demande. */
+                                                    total += d
+                                                    when (mode) {
+                                                        1 -> if (prise != null) {
+                                                            var nx = prise.x + total.x / v.echelle
+                                                            var ny = prise.y + total.y / v.echelle
                                                             if (plan.aimanter) {
                                                                 nx = Sol.caler(nx, plan.pasGrille)
                                                                 ny = Sol.caler(ny, plan.pasGrille)
+                                                            } else {
+                                                                /* Aimanté aux voisins : les lignes guides le montrent. */
+                                                                val a = PlanDeFeu.aligner(nx, ny, plan.elements.filter { it.identifiant !in mobiles }, 12.0 / v.echelle)
+                                                                nx = a.x
+                                                                ny = a.y
+                                                                guideX = a.guideX
+                                                                guideY = a.guideY
                                                             }
-                                                            plan = plan.remplacer(e.copy(x = nx, y = ny))
+                                                            val dx = nx - prise.x
+                                                            val dy = ny - prise.y
+                                                            plan = plan.copy(elements = plan.elements.map { e ->
+                                                                departs[e.identifiant]?.let { o -> e.copy(x = o.x + dx, y = o.y + dy) } ?: e
+                                                            })
                                                         }
-                                                        mode == 2 && c != null -> plan.element(c)?.let { e ->
-                                                            var r = Sol.rotationVers(e.x, e.y, v.versPlanX(doigt.position.x), v.versPlanY(doigt.position.y))
-                                                            /* Aimanté aux multiples de 15°. */
-                                                            val proche = (r / 15).roundToInt() * 15.0
-                                                            if (abs(r - proche) < 3) r = Boussole.normaliser(proche)
+                                                        2 -> if (choisi != null) plan.element(choisi.identifiant)?.let { e ->
+                                                            val r = PlanDeFeu.calerRotation(Sol.rotationVers(e.x, e.y, v.versPlanX(doigt.position.x), v.versPlanY(doigt.position.y)))
                                                             plan = plan.remplacer(e.copy(rotation = r))
                                                         }
+                                                        3 -> if (choisi != null) {
+                                                            /* Le bout opposé ne bouge pas ; celui-ci suit le doigt. */
+                                                            val r0 = Math.toRadians(choisi.rotation)
+                                                            val fx = choisi.x - bout * cos(r0) * choisi.largeur / 2
+                                                            val fy = choisi.y - bout * sin(r0) * choisi.largeur / 2
+                                                            var ex = v.versPlanX(doigt.position.x)
+                                                            var ey = v.versPlanY(doigt.position.y)
+                                                            if (plan.aimanter) {
+                                                                ex = Sol.caler(ex, plan.pasGrille)
+                                                                ey = Sol.caler(ey, plan.pasGrille)
+                                                            }
+                                                            val l = hypot(ex - fx, ey - fy)
+                                                            if (l > 0.05) {
+                                                                val brut = Boussole.normaliser(Math.toDegrees(atan2((ey - fy) * bout, (ex - fx) * bout)))
+                                                                val rot = PlanDeFeu.calerRotation(brut)
+                                                                if (rot != brut) {
+                                                                    ex = fx + bout * cos(Math.toRadians(rot)) * l
+                                                                    ey = fy + bout * sin(Math.toRadians(rot)) * l
+                                                                }
+                                                                plan = plan.remplacer(choisi.copy(x = (fx + ex) / 2, y = (fy + ey) / 2, largeur = l, rotation = rot))
+                                                            }
+                                                        }
+                                                        4 -> lasso = android.graphics.RectF(
+                                                            minOf(bas.x, doigt.position.x), minOf(bas.y, doigt.position.y),
+                                                            maxOf(bas.x, doigt.position.x), maxOf(bas.y, doigt.position.y)
+                                                        )
                                                         else -> vue = v.copy(origineX = v.origineX + d.x, origineY = v.origineY + d.y)
                                                     }
                                                 }
                                             }
                                             evenement.changes.forEach { if (it.positionChanged()) it.consume() }
                                         } while (evenement.changes.any { it.pressed })
-                                        if (!bouge && regle) {
-                                            /* La règle : deux touches, la distance entre elles. */
-                                            val p = v0.versPlanX(premier.position.x) to v0.versPlanY(premier.position.y)
-                                            pointsRegle = if (pointsRegle.size >= 2) listOf(p) else pointsRegle + p
-                                        } else if (!bouge && mode == 0) {
-                                            selection = null
+                                        lasso?.let { r ->
+                                            val v = vue ?: v0
+                                            choisir(plan.elements.filter { r.contains(v.sx(it.x), v.sy(it.y)) }.map { it.identifiant })
                                         }
-                                        if (bouge && mode != 0) version++
+                                        lasso = null
+                                        guideX = null
+                                        guideY = null
+                                        version++
                                         geste = false
                                     }
                                 }
@@ -509,6 +724,12 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                         toile.nativeCanvas, plan, size.width.toInt(), size.height.toInt(), v,
                                         OptionsDessin(
                                             selection = selection,
+                                            groupe = groupe,
+                                            palette = palette,
+                                            guideX = guideX,
+                                            guideY = guideY,
+                                            lasso = lasso,
+                                            cotes = traceMur,
                                             texte = taillePolice,
                                             metres = metres,
                                             tuile = if (plan.carte) { z, x, y -> TuilesOsm.enMemoire(z, x, y) } else null,
@@ -518,23 +739,31 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                     )
                                 }
                             }
-                            /* La règle, par-dessus le plan. */
+                            /* La règle et le tracé des murs, par-dessus le plan. */
                             Canvas(Modifier.fillMaxSize()) {
                                 val v = vue ?: return@Canvas
-                                if (!regle) return@Canvas
-                                val points = pointsRegle.map { Offset(v.sx(it.first), v.sy(it.second)) }
-                                if (points.size == 2) drawLine(couleurRegle, points[0], points[1], strokeWidth = 5f, cap = StrokeCap.Round)
-                                points.forEach { drawCircle(couleurRegle, radius = 10f, center = it) }
+                                if (regle) {
+                                    val points = pointsRegle.map { Offset(v.sx(it.first), v.sy(it.second)) }
+                                    if (points.size == 2) drawLine(couleurRegle, points[0], points[1], strokeWidth = 4f, cap = StrokeCap.Round)
+                                    points.forEach { drawCircle(couleurRegle, radius = 9f, center = it) }
+                                }
+                                if (traceMur) dernierAngle?.let { drawCircle(couleurRegle, radius = 11f, center = Offset(v.sx(it.first), v.sy(it.second))) }
                             }
-                            if (regle) {
-                                val texte = when (pointsRegle.size) {
+                            val ap = aPoser
+                            val consigne: Pair<String, String>? = when {
+                                regle -> when (pointsRegle.size) {
                                     0 -> "Règle : touche un premier point"
                                     1 -> "Touche le second point"
                                     else -> {
                                         val (a, b) = pointsRegle
                                         "Distance : " + longueur(hypot(b.first - a.first, b.second - a.second))
                                     }
-                                }
+                                } to "Fermer"
+                                traceMur -> (if (dernierAngle == null) "Mur : touche le premier angle" else "Touche l'angle suivant") to "Terminer"
+                                ap != null -> ("Touche l'endroit où poser : " + nomCourt(ap)) to "Annuler"
+                                else -> null
+                            }
+                            if (consigne != null) {
                                 Row(
                                     Modifier
                                         .align(Alignment.TopCenter)
@@ -544,9 +773,9 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                         .padding(start = 14.dp, end = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(texte, style = Corps, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                    Text(consigne.first, style = Corps, color = MaterialTheme.colorScheme.onPrimaryContainer)
                                     Text(
-                                        "Fermer",
+                                        consigne.second,
                                         style = Corps,
                                         color = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier
@@ -554,27 +783,61 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                             .clickable {
                                                 regle = false
                                                 pointsRegle = emptyList()
+                                                traceMur = false
+                                                dernierAngle = null
+                                                aPoser = null
                                             }
                                             .padding(horizontal = 10.dp, vertical = 8.dp)
                                     )
                                 }
                             }
-                            /* Zoom et « tout voir », à portée de pouce. */
-                            Column(
-                                Modifier.align(Alignment.CenterEnd).padding(end = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                BoutonRondSol(IconeAjouterSol, "Zoomer") { zoom(1.4f) }
-                                BoutonRondSol(IconeMoinsSol, "Dézoomer") { zoom(1 / 1.4f) }
+                            /* « Tout voir », à portée de pouce ; le zoom se fait à deux doigts. */
+                            Box(Modifier.align(Alignment.TopEnd).padding(top = 64.dp, end = 10.dp)) {
                                 BoutonRondSol(IconeToutVoirSol, "Tout voir") {
                                     vue = VueSol.ajustee(plan, taille.width.toFloat(), taille.height.toFloat(), 40f)
                                 }
+                            }
+                            /* La barre flottante de l'élément choisi : au-dessus de lui, cachée pendant le geste. */
+                            val vb = vue
+                            val visees = cibles()
+                            if (vb != null && visees.isNotEmpty() && !geste && deplacer == null && !reglagesOuverts) {
+                                val nombre = if (visees.size == 1) 4 else 3
+                                val largeurBarre = with(densite) { (44 * nombre + 8).dp.toPx() }
+                                val hauteurBarre = with(densite) { 44.dp.toPx() }
+                                val marge = with(densite) { 14.dp.toPx() }
+                                val milieu = visees.map { vb.sx(it.x) }.average().toFloat()
+                                val haut = visees.minOf { vb.sy(it.y) - DessinSol.rayonSelection(it, vb, taillePolice, plan.symbolesEchelle) }
+                                val bas = visees.maxOf { vb.sy(it.y) + DessinSol.rayonSelection(it, vb, taillePolice, plan.symbolesEchelle) }
+                                val bx = (milieu - largeurBarre / 2).coerceIn(8f, maxOf(8f, taille.width - largeurBarre - 8f))
+                                val by = if (haut - hauteurBarre - marge >= 8f) haut - hauteurBarre - marge else bas + marge * 2.5f
+                                Row(
+                                    Modifier
+                                        .offset { IntOffset(bx.roundToInt(), by.roundToInt()) }
+                                        .clip(RoundedCornerShape(50))
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(50))
+                                        .padding(horizontal = 4.dp)
+                                ) {
+                                    BoutonIconeSol(IconeDupliquerSol, "Dupliquer", surClic = dupliquer)
+                                    BoutonIconeSol(IconeTournerSol, "Tourner de 90°", surClic = tourner90)
+                                    if (visees.size == 1) BoutonIconeSol(IconeReglagesSol, "Réglages") { reglagesOuverts = true }
+                                    BoutonIconeSol(IconeSupprimerSol, "Supprimer", surClic = supprimerChoisis)
+                                }
+                            }
+                            /* L'élément qu'on glisse depuis la palette, un peu au-dessus du doigt. */
+                            glisse?.let { (t, p) ->
+                                Icon(
+                                    iconeType(t), contentDescription = null, tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .offset { IntOffset((p.x - origineToile.x).roundToInt() - 48, (p.y - origineToile.y).roundToInt() - 158) }
+                                        .size(with(densite) { 96f.toDp() })
+                                )
                             }
                         }
                         }
 
                         /* ── En bas (ou à droite en paysage) : outils, ou l'inspecteur ─ */
-                        val e = selection?.let { plan.element(it) }
+                        val e = if (reglagesOuverts) selection?.let { plan.element(it) } else null
                         val aDeplacer = deplacer?.let { plan.element(it) }?.takeIf { it.type == TypeElement.PROJECTEUR }
                         val panneauOuvert = aDeplacer != null || e != null || panneau != null
                         val contenuPanneau: @Composable ColumnScope.() -> Unit = {
@@ -600,7 +863,7 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                         e, plan, metres, reglages, version,
                                         surChangement = { plan = plan.remplacer(it) },
                                         surDupliquer = {
-                                            val copie = e.copy(identifiant = System.currentTimeMillis(), x = e.x + 0.5, y = e.y + 0.5)
+                                            val copie = e.copy(identifiant = System.currentTimeMillis(), x = e.x + 0.5, y = e.y + 0.5, numero = if (e.type == TypeElement.PROJECTEUR) PlanDeFeu.prochainNumero(plan) else null)
                                             plan = plan.copy(elements = plan.elements + copie)
                                             selection = copie.identifiant
                                         },
@@ -622,12 +885,47 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                         surSupprimer = {
                                             plan = plan.sans(e.identifiant)
                                             selection = null
+                                            reglagesOuverts = false
                                         },
-                                        surFini = { selection = null }
+                                        surFini = { reglagesOuverts = false }
                                     )
                                 }
                                 panneau == PanneauSol.AJOUTER -> {
-                                    GrilleAjouter(surType = poser, fermer = { panneau = null })
+                                    GrilleAjouter(
+                                        surType = {
+                                            aPoser = it
+                                            regle = false
+                                            traceMur = false
+                                            selection = null
+                                            groupe = emptySet()
+                                            panneau = null
+                                        },
+                                        surGlisse = { t, p -> glisse = t to p },
+                                        surLache = {
+                                            val v = vue
+                                            glisse?.let { (t, p) ->
+                                                /* L'élément tombe là où on le voit : un peu au-dessus du doigt. */
+                                                val lx = p.x - origineToile.x
+                                                val ly = p.y - origineToile.y - 110f
+                                                if (v != null && lx >= 0f && ly >= 0f && lx <= taille.width && ly <= taille.height) {
+                                                    poserA(t, v.versPlanX(lx), v.versPlanY(ly))
+                                                    panneau = null
+                                                }
+                                            }
+                                            glisse = null
+                                        },
+                                        fermer = { panneau = null }
+                                    )
+                                }
+                                panneau == PanneauSol.AFFICHAGE -> {
+                                    PanneauAffichage(plan, { plan = it }, surLumiere = { panneau = PanneauSol.LUMIERE }, fermer = { panneau = null })
+                                }
+                                panneau == PanneauSol.TABLEAU -> {
+                                    PanneauTableau(plan, metres, selection, fermer = { panneau = null }) { choisi ->
+                                        selection = choisi.identifiant
+                                        groupe = emptySet()
+                                        vue?.let { v -> vue = v.copy(origineX = taille.width / 2f - (choisi.x * v.echelle).toFloat(), origineY = taille.height / 2f - (choisi.y * v.echelle).toFloat()) }
+                                    }
                                 }
                                 panneau == PanneauSol.LUMIERE -> {
                                     ContenuLumiereSol(plan, reglages, fermer = { panneau = null }) { projo, sujet ->
@@ -646,20 +944,39 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                                     .padding(horizontal = 8.dp, vertical = 6.dp)
                             ) {
-                                OutilSol(IconeAjouterSol, "Ajouter", Modifier.weight(1f)) {
+                                val quitterOutils = {
                                     regle = false
+                                    pointsRegle = emptyList()
+                                    traceMur = false
+                                    dernierAngle = null
+                                    aPoser = null
+                                }
+                                OutilSol(IconeAjouterSol, "Ajouter", Modifier.weight(1f)) {
+                                    quitterOutils()
                                     panneau = PanneauSol.AJOUTER
                                 }
-                                OutilSol(IconeLumiere, "Lumière", Modifier.weight(1f)) {
-                                    regle = false
-                                    panneau = PanneauSol.LUMIERE
+                                OutilSol(iconeType(TypeElement.MUR), "Mur", Modifier.weight(1f), actif = traceMur) {
+                                    val actif = traceMur
+                                    quitterOutils()
+                                    traceMur = !actif
+                                    selection = null
+                                    groupe = emptySet()
                                 }
                                 OutilSol(IconeRegleSol, "Règle", Modifier.weight(1f), actif = regle) {
-                                    regle = !regle
-                                    pointsRegle = emptyList()
+                                    val actif = regle
+                                    quitterOutils()
+                                    regle = !actif
                                     selection = null
+                                    groupe = emptySet()
                                 }
-                                OutilSol(IconeExporterSol, "Exporter", Modifier.weight(1f)) { feuille = FeuilleSol.EXPORT }
+                                OutilSol(IconeAffichageSol, "Affichage", Modifier.weight(1f)) {
+                                    quitterOutils()
+                                    panneau = PanneauSol.AFFICHAGE
+                                }
+                                OutilSol(IconeTableauSol, "Tableau", Modifier.weight(1f)) {
+                                    quitterOutils()
+                                    panneau = PanneauSol.TABLEAU
+                                }
                             }
                         }
                         if (paysage) {
@@ -672,7 +989,7 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                             }
                         } else {
                             toile(Modifier.weight(1f).fillMaxWidth())
-                            if (panneauOuvert) PanneauBasSol(hauteurPanneau, { grand = !grand }, contenuPanneau) else barreOutils()
+                            if (panneauOuvert) PanneauBasSol(hauteurPanneau, { grand = !grand }, toutFermer, contenuPanneau) else barreOutils()
                         }
                     }
                     VuePlan.CAMERA -> PanneauVueCamera(plan, reglages, Modifier.weight(1f)) { plan = plan.remplacer(it) }
@@ -783,16 +1100,32 @@ private fun OutilSol(icone: ImageVector, texte: String, modifier: Modifier, acti
     }
 }
 
-/** Le panneau du bas : 45 % de l'écran au plus ; la poignée l'agrandit ou le réduit. */
+/** Le panneau du bas : 40 % de l'écran au plus ; on tire la poignée vers le bas pour le fermer, vers le haut (ou on la touche) pour l'agrandir. */
 @Composable
-private fun PanneauBasSol(hauteurMax: Dp, basculer: () -> Unit, contenu: @Composable ColumnScope.() -> Unit) {
+private fun PanneauBasSol(hauteurMax: Dp, basculer: () -> Unit, fermer: () -> Unit, contenu: @Composable ColumnScope.() -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
             .heightIn(max = hauteurMax)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
     ) {
-        Box(Modifier.fillMaxWidth().clickable { basculer() }, contentAlignment = Alignment.Center) { Poignee() }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .pointerInput(Unit) {
+                    var cumul = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { cumul = 0f },
+                        onDragEnd = { if (cumul > 50f) fermer() else if (cumul < -50f) basculer() }
+                    ) { changement, d ->
+                        changement.consume()
+                        cumul += d
+                    }
+                }
+                .clickable { basculer() }
+                .padding(vertical = 4.dp),
+            contentAlignment = Alignment.Center
+        ) { Poignee() }
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = Gouttiere, end = Gouttiere, bottom = 10.dp),
             content = contenu
@@ -815,27 +1148,49 @@ private fun PanneauCoteSol(contenu: @Composable ColumnScope.() -> Unit) {
     )
 }
 
-/** « Ajouter » : une grille par familles ; l'élément se pose au centre, déjà sélectionné. */
+/** « Ajouter » : on touche un élément puis sa place sur le plan, ou on le maintient et on le glisse jusqu'à sa place. */
 @Composable
-private fun ColumnScope.GrilleAjouter(surType: (TypeElement) -> Unit, fermer: () -> Unit) {
+private fun ColumnScope.GrilleAjouter(
+    surType: (TypeElement) -> Unit,
+    surGlisse: (TypeElement, Offset) -> Unit,
+    surLache: () -> Unit,
+    fermer: () -> Unit
+) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("Ajouter", style = TitreCarte, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
         BoutonPlat("Fermer", surClic = fermer)
     }
+    Text(
+        "Touche un élément, puis l'endroit où le poser. Ou maintiens-le et fais-le glisser sur le plan.",
+        style = Detail,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
     FAMILLES_SOL.forEach { (famille, types) ->
         Etiquette(famille, Modifier.padding(top = 10.dp, bottom = 6.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             types.forEach { t ->
+                var coin by remember { mutableStateOf(Offset.Zero) }
                 Column(
                     Modifier
                         .weight(1f)
+                        .onGloballyPositioned { coin = it.positionInRoot() }
                         .clip(RoundedCornerShape(14.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainer)
+                        .pointerInput(t) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { surGlisse(t, coin + it) },
+                                onDragEnd = { surLache() },
+                                onDragCancel = { surLache() }
+                            ) { changement, _ ->
+                                changement.consume()
+                                surGlisse(t, coin + changement.position)
+                            }
+                        }
                         .clickable { surType(t) }
                         .padding(vertical = 10.dp, horizontal = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Icon(iconeType(t), contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                    Icon(iconeType(t), contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(22.dp))
                     Spacer(Modifier.height(4.dp))
                     Text(
                         nomCourt(t),
@@ -850,12 +1205,68 @@ private fun ColumnScope.GrilleAjouter(surType: (TypeElement) -> Unit, fermer: ()
             repeat(4 - types.size) { Spacer(Modifier.weight(1f)) }
         }
     }
-    Text(
-        "L'élément se pose au centre du plan, déjà sélectionné : fais-le glisser à sa place.",
-        style = Detail,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(top = 10.dp)
-    )
+}
+
+/** « Affichage » : ce que le plan montre, et les aides au placement. */
+@Composable
+private fun ColumnScope.PanneauAffichage(plan: PlanSol, surChangement: (PlanSol) -> Unit, surLumiere: () -> Unit, fermer: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Affichage", style = TitreCarte, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+        BoutonPlat("Fermer", surClic = fermer)
+    }
+    LigneInterrupteur("Tous les faisceaux", plan.faisceaux) { surChangement(plan.copy(faisceaux = it)) }
+    LigneInterrupteur("Détails sous les projecteurs", plan.details) { surChangement(plan.copy(details = it)) }
+    LigneInterrupteur("Légende", plan.legende) { surChangement(plan.copy(legende = it)) }
+    LigneInterrupteur("Symboles à l'échelle (taille approx.)", plan.symbolesEchelle) { surChangement(plan.copy(symbolesEchelle = it)) }
+    LigneInterrupteur("Grille", plan.grille) { surChangement(plan.copy(grille = it)) }
+    LigneInterrupteur("Aimanter à la grille", plan.aimanter) { surChangement(plan.copy(aimanter = it)) }
+    LigneInterrupteur("Soleil", plan.soleil) { surChangement(plan.copy(soleil = it)) }
+    Spacer(Modifier.height(6.dp))
+    LigneBoutons {
+        BoutonPlat("Lux sur les comédiens", surClic = surLumiere)
+        BoutonPlat("Renuméroter dans l'ordre") { surChangement(PlanDeFeu.renumeroter(plan)) }
+    }
+}
+
+/** Le tableau des projecteurs (la feuille de patch) : toucher une ligne choisit le projecteur sur le plan. */
+@Composable
+private fun ColumnScope.PanneauTableau(plan: PlanSol, metres: Boolean, choisi: Long?, fermer: () -> Unit, surChoix: (ElementSol) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Projecteurs", style = TitreCarte, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+        BoutonPlat("Fermer", surClic = fermer)
+    }
+    val lignes = PlanDeFeu.tableau(plan) { e -> if (e.projecteur.isBlank()) null else MonMateriel.projecteur(e.projecteur) }
+    if (lignes.isEmpty()) {
+        Text("Aucun projecteur sur ce plan.", style = Corps, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+    val colonnes = listOf(0.6f, 3f, 1.4f, 1.6f, 0.8f, 1.2f)
+    @Composable
+    fun ligne(cases: List<String>, couleur: Color, fond: Color, surClic: (() -> Unit)?) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(fond)
+                .then(if (surClic != null) Modifier.clickable { surClic() } else Modifier)
+                .padding(horizontal = 6.dp, vertical = 7.dp)
+        ) {
+            cases.forEachIndexed { i, texte ->
+                Text(texte, style = Detail, color = couleur, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(colonnes[i]))
+            }
+        }
+    }
+    ligne(listOf("N°", "Modèle", "Puiss.", "Gélatine", "Circ.", "Haut."), MaterialTheme.colorScheme.onSurfaceVariant, Color.Transparent, null)
+    lignes.forEach { l ->
+        ligne(
+            listOf(
+                l.numero.toString(), l.modele, l.puissanceW?.let { SymbolesPlan.puissance(it) } ?: "—", l.gelatine.ifBlank { "—" }, l.circuit.ifBlank { "—" },
+                l.hauteur?.let { if (metres) nombreCourt(it, 2) + " m" else nombreCourt(Unites.pieds(it), 1) + " ft" } ?: "—"
+            ),
+            MaterialTheme.colorScheme.onSurface,
+            if (l.element.identifiant == choisi) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
+        ) { surChoix(l.element) }
+    }
 }
 
 /* ── Les réglages d'un élément ─────────────────────────────────────────── */
@@ -984,6 +1395,11 @@ private fun ColumnScope.ReglagesType(e: ElementSol, metres: Boolean, reglages: R
             }
         }
         TypeElement.PROJECTEUR -> {
+            LigneBoutons {
+                ChampReel(e.numero?.toDouble(), "N° (vide : automatique)", cle, Modifier.weight(1f)) { surChangement(e.copy(numero = it?.toInt()?.takeIf { n -> n > 0 })) }
+                ChampReel(e.largeur, "Taille approx. (m)", cle, Modifier.weight(1f)) { surChangement(e.copy(largeur = it?.takeIf { l -> l > 0 } ?: 0.5)) }
+            }
+            Spacer(Modifier.height(6.dp))
             val cles = listOf("") + MonMateriel.tousLesProjecteurs.map { it.identifiant }
             Deroulant("Projecteur", cles, e.projecteur.takeIf { it in cles } ?: "", { c ->
                 if (c.isBlank()) "Saisie directe" else MonMateriel.projecteur(c)?.let { MonMateriel.libelle(it) } ?: ""

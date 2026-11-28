@@ -3,7 +3,13 @@
 Appli Android de photo et de cinéma pour un étudiant en cinéma (prépa Louis-Lumière),
 qui teste sur son téléphone.
 
-- **Où on en est** : **v5.6** (versionName 5.6) : le lanceur « Tout » range chaque onglet
+- **Où on en est** : **v5.7** (versionName 5.7) : le plan de feu refait d'après
+  `docs/plan-de-feu/BRIEF-FABLE.md` — P1 fait (palette claire/sombre `PaletteSol`, symboles
+  fins, numéros, tableau, légende sans doublon, faisceaux en dégradé, gestes : appui long,
+  lasso, poignées, guides, pose depuis la palette, tracé des murs). Logique testée dans
+  `core/PlanDeFeu.kt`. Restent du brief : calques et verrou du décor, portes/fenêtres
+  accrochées aux murs, nouveaux éléments de machinerie (champ `objet`), cartouche et
+  tableau dans le PDF. Avant, **v5.6** (versionName 5.6) : le lanceur « Tout » range chaque onglet
   principal en bloc, ses sous-pages dedans (`BlocLanceur`, `cleDeGroupe` dans MainActivity).
   Avant, **v5.5** La v5 (5 étapes de `docs/v5/PLAN-V5.md`)
   plus l'éditeur de plans au sol pour PC : `pc/editeur-plan.src.html`, assemblé par

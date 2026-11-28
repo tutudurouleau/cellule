@@ -5,9 +5,12 @@ import android.graphics.Canvas
 import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.Shader
 import fr.cellule.app.mesure.soleilEn
 import fr.cellule.core.ElementSol
+import fr.cellule.core.PlanDeFeu
 import fr.cellule.core.PlanSol
 import fr.cellule.core.Projecteur
 import fr.cellule.core.Sol
@@ -69,8 +72,35 @@ data class OptionsDessin(
     val legende: Boolean = true,
     val boussole: Boolean = true,
     /** La place proposée pour un projecteur (même identifiant), dessinée en fantôme. */
-    val fantome: ElementSol? = null
+    val fantome: ElementSol? = null,
+    val palette: PaletteSol = PaletteSol.CLAIRE,
+    /** La sélection multiple (en plus de [selection]). */
+    val groupe: Set<Long> = emptySet(),
+    /** Les lignes guides de l'aimantation, en mètres. */
+    val guideX: Double? = null,
+    val guideY: Double? = null,
+    /** Le rectangle du lasso, en pixels. */
+    val lasso: RectF? = null,
+    /** Vrai : la longueur de chaque mur s'écrit le long de lui. */
+    val cotes: Boolean = false
 )
+
+/** Les couleurs du plan : un papier clair pour l'export, sombre à l'écran quand l'appli l'est. La couleur ne sert qu'aux sources, à la sélection, aux alertes. */
+data class PaletteSol(
+    val papier: Int, val carton: Int, val grille: Int, val grilleForte: Int,
+    val encre: Int, val gris: Int, val selection: Int, val alerte: Int, val soleil: Int, val sombre: Boolean
+) {
+    companion object {
+        val CLAIRE = PaletteSol(
+            0xFFFCFBF9.toInt(), 0xFFFFFFFF.toInt(), 0xFFF0EEE9.toInt(), 0xFFDFDBD3.toInt(),
+            0xFF2A2D32.toInt(), 0xFF7B7F86.toInt(), 0xFF1F6FEB.toInt(), 0xFFC62828.toInt(), 0xFFE0A100.toInt(), false
+        )
+        val SOMBRE = PaletteSol(
+            0xFF15171A.toInt(), 0xFF22252A.toInt(), 0xFF1F2226.toInt(), 0xFF2D3137.toInt(),
+            0xFFE3E5E9.toInt(), 0xFF8E939B.toInt(), 0xFF6CA6FF.toInt(), 0xFFEF6B6B.toInt(), 0xFFF2C14A.toInt(), true
+        )
+    }
+}
 
 object Couleurs {
     const val PAPIER = 0xFFFAF7F2.toInt()
@@ -142,10 +172,17 @@ object DessinSol {
         isFakeBoldText = gras
     }
 
+    private var pal = PaletteSol.CLAIRE
+    private var reel = false
+
+    @Synchronized
     fun dessiner(c: Canvas, plan: PlanSol, largeur: Int, hauteur: Int, vue: VueSol, o: OptionsDessin) {
-        c.drawColor(Couleurs.PAPIER)
+        pal = o.palette
+        reel = plan.symbolesEchelle
+        c.drawColor(pal.papier)
         if (plan.carte) fondDeCarte(c, plan, largeur, hauteur, vue, o)
         if (plan.grille) grille(c, plan, largeur, hauteur, vue)
+        val choisis = o.groupe + listOfNotNull(o.selection)
 
         /* Le décor d'abord, puis la lumière, la caméra, et les gens par-dessus. */
         val ordre = listOf(
@@ -153,21 +190,29 @@ object DessinSol {
             TypeElement.REFLECTEUR, TypeElement.DIFFUSION, TypeElement.DRAPEAU, TypeElement.REPERE, TypeElement.ENERGIE
         )
         ordre.forEach { t -> plan.elements.filter { it.type == t }.forEach { element(c, it, vue, o) } }
-        plan.elements.filter { it.type == TypeElement.PROJECTEUR }.forEach { faisceau(c, it, vue, o) }
+        plan.elements.filter { it.type == TypeElement.PROJECTEUR && (plan.faisceaux || it.identifiant in choisis) }.forEach { faisceau(c, it, vue, o) }
         plan.elements.filter { it.type == TypeElement.CAMERA }.forEach { cone(c, it, vue) }
         Sol.fleches(plan).forEach { (a, b) -> fleche(c, a, b, vue, o) }
         listOf(TypeElement.PROJECTEUR, TypeElement.CAMERA, TypeElement.COMEDIEN).forEach { t ->
             plan.elements.filter { it.type == t }.forEach { element(c, it, vue, o) }
         }
-        plan.elements.forEach { etiquette(c, it, vue, o) }
+        etiquettes(c, plan, vue, o, choisis)
         o.fantome?.let { f -> plan.element(f.identifiant)?.let { fantome(c, it, f, vue, o) } }
-        o.selection?.let { id -> plan.element(id)?.let { selection(c, it, vue) } }
+        choisis.forEach { id -> plan.element(id)?.let { selection(c, it, vue, o, choisis.size == 1) } }
+        /* Les lignes guides de l'aimantation, et le lasso. */
+        val guide = trait(pal.selection, 1.5f).apply { pathEffect = DashPathEffect(floatArrayOf(10f, 8f), 0f) }
+        o.guideX?.let { c.drawLine(vue.sx(it), 0f, vue.sx(it), hauteur.toFloat(), guide) }
+        o.guideY?.let { c.drawLine(0f, vue.sy(it), largeur.toFloat(), vue.sy(it), guide) }
+        o.lasso?.let {
+            c.drawRect(it, plein(pal.selection, 24))
+            c.drawRect(it, guide)
+        }
 
         if (o.boussole) boussole(c, plan, largeur, vue, o)
         echelleGraphique(c, hauteur, vue, o)
         if (o.legende && plan.legende) legende(c, plan, largeur, hauteur, o)
         if (plan.carte) {
-            val p = texte(Couleurs.GRIS, o.texte * 0.55f)
+            val p = texte(pal.gris, o.texte * 0.55f)
             c.drawText(Tuiles.MENTION, largeur - p.measureText(Tuiles.MENTION) - 8f, hauteur - 8f, p)
         }
     }
@@ -177,8 +222,8 @@ object DessinSol {
     private fun grille(c: Canvas, plan: PlanSol, largeur: Int, hauteur: Int, vue: VueSol) {
         val pas = plan.pasGrille.coerceIn(0.1, 10.0)
         if (pas * vue.echelle < 6) return
-        val fin = trait(Couleurs.GRILLE, 1f)
-        val fort = trait(Couleurs.GRILLE_FORTE, 1.4f)
+        val fin = trait(pal.grille, 1f).apply { strokeCap = Paint.Cap.BUTT }
+        val fort = trait(pal.grilleForte, 1f)
         val x0 = floor(vue.versPlanX(0f) / pas).toInt()
         val x1 = floor(vue.versPlanX(largeur.toFloat()) / pas).toInt() + 1
         val y0 = floor(vue.versPlanY(0f) / pas).toInt()
@@ -256,23 +301,33 @@ object DessinSol {
 
     /* ── Éléments ──────────────────────────────────────────────────────── */
 
+    private fun avecAlpha(couleur: Int, alpha: Int): Int = (couleur and 0x00FFFFFF) or (alpha.coerceIn(0, 255) shl 24)
+
+    private fun symbolique(t: TypeElement) = t == TypeElement.PROJECTEUR || t == TypeElement.CAMERA || t == TypeElement.COMEDIEN
+
+    /** La demi-taille d'un symbole, en pixels : fixe et lisible, ou à l'échelle (approximative) si le plan le demande. */
+    fun demiSymbole(e: ElementSol, vue: VueSol, texte: Float, aLEchelle: Boolean): Float =
+        if (aLEchelle) maxOf((e.largeur.coerceIn(0.1, 3.0) / 2 * vue.echelle).toFloat(), 5f) else texte * 0.78f
+
+    private fun demi(e: ElementSol, vue: VueSol, o: OptionsDessin) = demiSymbole(e, vue, o.texte, reel)
+
     /** La nouvelle place d'un projecteur : un trait pointillé depuis l'ancienne, et le projecteur en transparence. */
     private fun fantome(c: Canvas, avant: ElementSol, apres: ElementSol, vue: VueSol, o: OptionsDessin) {
-        val couleur = Couleurs.de(apres.type)
         c.drawLine(
             vue.sx(avant.x), vue.sy(avant.y), vue.sx(apres.x), vue.sy(apres.y),
-            trait(couleur, 2.4f).apply { pathEffect = DashPathEffect(floatArrayOf(12f, 9f), 0f) }
+            trait(pal.selection, 2f).apply { pathEffect = DashPathEffect(floatArrayOf(12f, 9f), 0f) }
         )
-        c.saveLayerAlpha(null, 120)
+        c.saveLayerAlpha(null, 130)
         faisceau(c, apres, vue, o)
         element(c, apres, vue, o)
         c.restore()
-        c.drawCircle(vue.sx(apres.x), vue.sy(apres.y), 0.32f * vue.echelle, trait(couleur, 2f).apply { pathEffect = DashPathEffect(floatArrayOf(8f, 6f), 0f) })
+        c.drawCircle(vue.sx(apres.x), vue.sy(apres.y), demi(apres, vue, o) * 1.5f, trait(pal.selection, 1.6f).apply { pathEffect = DashPathEffect(floatArrayOf(8f, 6f), 0f) })
     }
 
     private fun element(c: Canvas, e: ElementSol, vue: VueSol, o: OptionsDessin) {
         val k = vue.echelle
-        val couleur = Couleurs.de(e.type)
+        val encre = pal.encre
+        val fin = maxOf(1.5f, o.texte * 0.06f)
         c.save()
         c.translate(vue.sx(e.x), vue.sy(e.y))
         c.rotate(e.rotation.toFloat())
@@ -280,91 +335,101 @@ object DessinSol {
         val p = (e.profondeur * k).toFloat()
         when (e.type) {
             TypeElement.CAMERA -> {
-                val corps = RectF(-0.17f * k, -0.08f * k, 0.17f * k, 0.2f * k)
-                c.drawRoundRect(corps, 0.04f * k, 0.04f * k, plein(couleur))
+                /* Le corps, et l'objectif plein vers l'avant. */
+                val u = demi(e, vue, o)
+                val corps = RectF(-u * 0.6f, -u * 0.3f, u * 0.6f, u * 0.95f)
+                c.drawRoundRect(corps, u * 0.12f, u * 0.12f, plein(pal.carton))
+                c.drawRoundRect(corps, u * 0.12f, u * 0.12f, trait(encre, fin))
                 val objectif = Path().apply {
-                    moveTo(-0.07f * k, -0.08f * k); lineTo(-0.12f * k, -0.22f * k)
-                    lineTo(0.12f * k, -0.22f * k); lineTo(0.07f * k, -0.08f * k); close()
+                    moveTo(-u * 0.26f, -u * 0.3f); lineTo(-u * 0.46f, -u); lineTo(u * 0.46f, -u); lineTo(u * 0.26f, -u * 0.3f); close()
                 }
-                c.drawPath(objectif, plein(couleur))
+                c.drawPath(objectif, plein(encre))
             }
             TypeElement.COMEDIEN -> {
-                val r = 0.24f * k
-                c.drawCircle(0f, 0f, r, plein(couleur))
-                val nez = Path().apply { moveTo(-0.09f * k, -r * 0.8f); lineTo(0f, -r - 0.13f * k); lineTo(0.09f * k, -r * 0.8f); close() }
-                c.drawPath(nez, plein(couleur))
-                c.drawCircle(0f, 0f, r, trait(0xFFFFFFFF.toInt(), 2f))
+                /* Vu de dessus : les épaules, la tête, et le nez qui dit le regard. */
+                val u = demi(e, vue, o)
+                val epaules = RectF(-u, -u * 0.4f, u, u * 0.4f)
+                c.drawOval(epaules, plein(pal.carton))
+                c.drawOval(epaules, trait(encre, fin))
+                val nez = Path().apply { moveTo(-u * 0.22f, -u * 0.36f); lineTo(0f, -u * 0.95f); lineTo(u * 0.22f, -u * 0.36f); close() }
+                c.drawPath(nez, plein(encre))
+                c.drawCircle(0f, 0f, u * 0.44f, plein(encre))
             }
             TypeElement.PROJECTEUR -> {
                 val modele = modele(e, o)
-                SymbolesSol.dessiner(c, SymbolesPlan.symbole(e, modele), taillesymbole(k), SymbolesSol.couleur(e, modele))
+                SymbolesSol.dessiner(c, SymbolesPlan.symbole(e, modele), demi(e, vue, o), SymbolesSol.couleur(e, modele), encre, pal.carton)
             }
-            TypeElement.MUR -> c.drawRect(RectF(-l / 2, -p / 2, l / 2, p / 2), plein(couleur))
+            TypeElement.MUR -> {
+                val ep = maxOf(p, 3f)
+                c.drawRect(RectF(-l / 2, -ep / 2, l / 2, ep / 2), plein(encre))
+            }
             TypeElement.FENETRE -> {
-                c.drawRect(RectF(-l / 2, -p / 2, l / 2, p / 2), plein(0xFFFFFFFF.toInt()))
-                c.drawRect(RectF(-l / 2, -p / 2, l / 2, p / 2), trait(couleur, 3f))
-                c.drawLine(-l / 2, 0f, l / 2, 0f, trait(couleur, 2f))
+                val ep = maxOf(p, 5f)
+                c.drawRect(RectF(-l / 2, -ep / 2, l / 2, ep / 2), plein(pal.carton))
+                c.drawRect(RectF(-l / 2, -ep / 2, l / 2, ep / 2), trait(encre, fin))
+                c.drawLine(-l / 2, 0f, l / 2, 0f, trait(encre, fin))
             }
             TypeElement.PORTE -> {
-                c.drawLine(-l / 2, 0f, l / 2, 0f, trait(couleur, maxOf(3f, p)))
+                c.drawLine(-l / 2, 0f, l / 2, 0f, trait(pal.carton, maxOf(4f, p)))
                 val arc = RectF(-l / 2 - l, -l, -l / 2 + l, l)
-                c.drawArc(arc, 270f, 90f, false, trait(couleur, 1.6f).apply { pathEffect = DashPathEffect(floatArrayOf(10f, 8f), 0f) })
-                c.drawLine(-l / 2, 0f, -l / 2, -l, trait(couleur, 2.5f))
+                c.drawArc(arc, 270f, 90f, false, trait(pal.gris, fin))
+                c.drawLine(-l / 2, 0f, -l / 2, -l, trait(encre, fin * 1.4f))
             }
             TypeElement.MEUBLE -> {
-                c.drawRect(RectF(-l / 2, -p / 2, l / 2, p / 2), plein(couleur))
-                c.drawRect(RectF(-l / 2, -p / 2, l / 2, p / 2), trait(Couleurs.GRIS, 1.6f))
+                c.drawRect(RectF(-l / 2, -p / 2, l / 2, p / 2), plein(pal.grille))
+                c.drawRect(RectF(-l / 2, -p / 2, l / 2, p / 2), trait(pal.gris, fin))
             }
             TypeElement.REFLECTEUR -> {
-                val ep = maxOf(4f, 0.06f * k)
-                c.drawRect(RectF(-l / 2, -ep / 2, l / 2, ep / 2), plein(0xFFFFFFFF.toInt()))
-                c.drawRect(RectF(-l / 2, -ep / 2, l / 2, ep / 2), trait(couleur, 2f))
+                val ep = maxOf(5f, 0.05f * k)
+                c.drawRect(RectF(-l / 2, -ep / 2, l / 2, ep / 2), plein(pal.carton))
+                c.drawRect(RectF(-l / 2, -ep / 2, l / 2, ep / 2), trait(encre, fin))
             }
             TypeElement.DIFFUSION -> {
-                c.drawLine(-l / 2, 0f, l / 2, 0f, trait(couleur, maxOf(3f, 0.05f * k)).apply { pathEffect = DashPathEffect(floatArrayOf(12f, 7f), 0f) })
-                c.drawLine(-l / 2, -0.08f * k, -l / 2, 0.08f * k, trait(couleur, 2.5f))
-                c.drawLine(l / 2, -0.08f * k, l / 2, 0.08f * k, trait(couleur, 2.5f))
+                c.drawLine(-l / 2, 0f, l / 2, 0f, trait(encre, fin * 1.4f).apply { pathEffect = DashPathEffect(floatArrayOf(10f, 6f), 0f) })
+                val t = o.texte * 0.22f
+                c.drawLine(-l / 2, -t, -l / 2, t, trait(encre, fin * 1.4f))
+                c.drawLine(l / 2, -t, l / 2, t, trait(encre, fin * 1.4f))
             }
-            TypeElement.DRAPEAU -> c.drawLine(-l / 2, 0f, l / 2, 0f, trait(couleur, maxOf(5f, 0.07f * k)))
+            TypeElement.DRAPEAU -> c.drawLine(-l / 2, 0f, l / 2, 0f, trait(encre, maxOf(5f, 0.05f * k)).apply { strokeCap = Paint.Cap.BUTT })
             TypeElement.RAIL -> {
                 val ecart = maxOf(p, 0.3f * k) / 2
-                c.drawLine(-l / 2, -ecart, l / 2, -ecart, trait(couleur, 2.5f))
-                c.drawLine(-l / 2, ecart, l / 2, ecart, trait(couleur, 2.5f))
+                c.drawLine(-l / 2, -ecart, l / 2, -ecart, trait(encre, fin))
+                c.drawLine(-l / 2, ecart, l / 2, ecart, trait(encre, fin))
                 var x = -l / 2
                 val pas = maxOf(0.5f * k, 8f)
                 while (x <= l / 2 + 0.5f) {
-                    c.drawLine(x, -ecart * 1.3f, x, ecart * 1.3f, trait(couleur, 1.6f))
+                    c.drawLine(x, -ecart * 1.25f, x, ecart * 1.25f, trait(pal.gris, fin * 0.8f))
                     x += pas
                 }
             }
             TypeElement.ENERGIE -> {
                 /* Le point d'énergie : un boîtier et son éclair. */
-                val r = maxOf(0.25f * k, 12f)
-                c.drawRoundRect(RectF(-r, -r * 0.75f, r, r * 0.75f), r * 0.15f, r * 0.15f, plein(couleur))
+                val r = maxOf(0.25f * k, o.texte * 0.6f)
+                val boitier = RectF(-r, -r * 0.75f, r, r * 0.75f)
+                c.drawRoundRect(boitier, r * 0.15f, r * 0.15f, plein(pal.carton))
+                c.drawRoundRect(boitier, r * 0.15f, r * 0.15f, trait(encre, fin))
                 val eclair = Path().apply {
                     moveTo(r * 0.15f, -r * 0.6f); lineTo(-r * 0.35f, r * 0.08f); lineTo(0f, r * 0.08f)
                     lineTo(-r * 0.15f, r * 0.6f); lineTo(r * 0.35f, -r * 0.08f); lineTo(0f, -r * 0.08f); close()
                 }
-                c.drawPath(eclair, plein(0xFFFFFFFF.toInt()))
+                c.drawPath(eclair, plein(pal.alerte))
             }
             TypeElement.REPERE -> {
-                val r = 0.15f * k
-                c.drawLine(-r, -r, r, r, trait(couleur, 3f))
-                c.drawLine(-r, r, r, -r, trait(couleur, 3f))
+                val r = maxOf(0.15f * k, o.texte * 0.3f)
+                c.drawLine(-r, -r, r, r, trait(pal.gris, fin * 1.4f))
+                c.drawLine(-r, r, r, -r, trait(pal.gris, fin * 1.4f))
             }
         }
         c.restore()
         if (e.type == TypeElement.PROJECTEUR) {
             val modele = modele(e, o)
-            SymbolesPlan.source(e, modele)?.let { SymbolesSol.lettre(c, it, vue.sx(e.x), vue.sy(e.y), taillesymbole(k)) }
+            SymbolesPlan.source(e, modele)?.let { SymbolesSol.lettre(c, it, vue.sx(e.x), vue.sy(e.y), demi(e, vue, o), encre, pal.carton) }
         }
     }
 
     private fun modele(e: ElementSol, o: OptionsDessin): Projecteur? = if (e.projecteur.isBlank()) null else o.projecteurs(e.projecteur)
 
-    /** La demi-taille d'un symbole : environ 40 cm sur le plan, jamais illisible. */
-    private fun taillesymbole(k: Float): Float = maxOf(0.2f * k, 10f)
-
+    /** Le champ de la caméra : deux traits fins, un voile à peine visible. */
     private fun cone(c: Canvas, e: ElementSol, vue: VueSol) {
         val champ = Sol.champHorizontal(e) ?: return
         val longueur = 8.0
@@ -375,104 +440,159 @@ object DessinSol {
             chemin.lineTo(vue.sx(e.x + dx * longueur), vue.sy(e.y + dy * longueur))
         }
         chemin.close()
-        c.drawPath(chemin, plein(Couleurs.CAMERA, 26))
-        val bord = trait(Couleurs.CAMERA, 1.6f).apply { pathEffect = DashPathEffect(floatArrayOf(14f, 9f), 0f) }
+        c.drawPath(chemin, plein(pal.encre, 12))
+        val bord = trait(pal.gris, 1.3f).apply { pathEffect = DashPathEffect(floatArrayOf(14f, 9f), 0f) }
         listOf(e.rotation - champ / 2, e.rotation + champ / 2).forEach { r ->
             val (dx, dy) = Sol.direction(r)
             c.drawLine(vue.sx(e.x), vue.sy(e.y), vue.sx(e.x + dx * longueur), vue.sy(e.y + dy * longueur), bord)
         }
     }
 
+    /** Le faisceau : un dégradé qui s'éteint avec la distance, plus dense au centre, jusqu'à 100 lux environ. */
     private fun faisceau(c: Canvas, e: ElementSol, vue: VueSol, o: OptionsDessin) {
-        val choisi = if (e.projecteur.isBlank()) null else o.projecteurs(e.projecteur)
-        val angle = Sol.faisceau(e, choisi) ?: 50.0
-        val longueur = 4.0
-        val chemin = Path()
-        chemin.moveTo(vue.sx(e.x), vue.sy(e.y))
-        val pas = 12
-        for (i in 0..pas) {
-            val r = e.rotation - angle / 2 + angle * i / pas
-            val (dx, dy) = Sol.direction(r)
-            chemin.lineTo(vue.sx(e.x + dx * longueur), vue.sy(e.y + dy * longueur))
-        }
-        chemin.close()
+        val choisi = modele(e, o)
+        val angle = (Sol.faisceau(e, choisi) ?: 50.0).coerceIn(4.0, 170.0)
+        val portee = (PlanDeFeu.portee(e, choisi) * vue.echelle).toFloat().coerceAtLeast(8f)
+        val cx = vue.sx(e.x)
+        val cy = vue.sy(e.y)
         val teinte = SymbolesSol.couleur(e, choisi)
-        c.drawPath(chemin, plein(teinte, 40))
-        c.drawPath(chemin, trait(teinte, 1.2f).apply { alpha = 120 })
+        val force = if (pal.sombre) 1.25f else 1f
+        val cercle = RectF(cx - portee, cy - portee, cx + portee, cy + portee)
+        /* Trois secteurs emboîtés : les bords restent doux. */
+        listOf(1.0, 0.8, 0.58).forEach { part ->
+            val a = angle * part
+            val pinceau = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                shader = RadialGradient(
+                    cx, cy, portee,
+                    intArrayOf(avecAlpha(teinte, (70 * force).toInt()), avecAlpha(teinte, (30 * force).toInt()), avecAlpha(teinte, (10 * force).toInt()), avecAlpha(teinte, 0)),
+                    floatArrayOf(0f, 0.35f, 0.7f, 1f), Shader.TileMode.CLAMP
+                )
+            }
+            c.drawArc(cercle, (e.rotation - 90 - a / 2).toFloat(), a.toFloat(), true, pinceau)
+        }
     }
 
     private fun fleche(c: Canvas, a: ElementSol, b: ElementSol, vue: VueSol, o: OptionsDessin) {
         val x1 = vue.sx(a.x); val y1 = vue.sy(a.y)
         val x2 = vue.sx(b.x); val y2 = vue.sy(b.y)
         val longueur = kotlin.math.hypot((x2 - x1).toDouble(), (y2 - y1).toDouble()).toFloat()
-        if (longueur < 4) return
+        val retrait = demi(a, vue, o) * 1.25f
+        if (longueur < retrait * 2 + 8) return
         val ux = (x2 - x1) / longueur
         val uy = (y2 - y1) / longueur
-        val retrait = 0.3f * vue.echelle
         val sx = x1 + ux * retrait; val sy = y1 + uy * retrait
         val ex = x2 - ux * retrait; val ey = y2 - uy * retrait
-        val couleur = Couleurs.de(a.type)
-        c.drawLine(sx, sy, ex, ey, trait(couleur, 2.4f).apply { pathEffect = DashPathEffect(floatArrayOf(12f, 8f), 0f) })
-        val t = o.texte * 0.5f
+        val t = o.texte * 0.42f
+        c.drawLine(sx, sy, ex - ux * t, ey - uy * t, trait(pal.encre, maxOf(1.5f, o.texte * 0.06f)))
         val pointe = Path().apply {
             moveTo(ex, ey)
-            lineTo(ex - ux * t * 1.6f - uy * t * 0.8f, ey - uy * t * 1.6f + ux * t * 0.8f)
-            lineTo(ex - ux * t * 1.6f + uy * t * 0.8f, ey - uy * t * 1.6f - ux * t * 0.8f)
+            lineTo(ex - ux * t * 1.7f - uy * t * 0.6f, ey - uy * t * 1.7f + ux * t * 0.6f)
+            lineTo(ex - ux * t * 1.7f + uy * t * 0.6f, ey - uy * t * 1.7f - ux * t * 0.6f)
             close()
         }
-        c.drawPath(pointe, plein(couleur))
+        c.drawPath(pointe, plein(pal.encre))
     }
 
-    private fun etiquette(c: Canvas, e: ElementSol, vue: VueSol, o: OptionsDessin) {
-        val libelle = when (e.type) {
-            TypeElement.CAMERA -> listOfNotNull(
-                e.libelle,
-                e.focaleMm?.let { nombreCourt(it, 0) + " mm" },
-                e.plans.takeIf { it.isNotBlank() }?.let { "pl. $it" }
-            ).joinToString(" · ")
-            TypeElement.PROJECTEUR -> e.nom.ifBlank { o.projecteurs(e.projecteur)?.nom ?: "Projecteur" }
-            TypeElement.MUR, TypeElement.RAIL -> if (e.nom.isNotBlank()) e.nom else ""
-            else -> if (e.type == TypeElement.COMEDIEN || e.nom.isNotBlank()) e.libelle else ""
+    /** Une place libre pour [r] : décalé vers le bas tant qu'il recouvre une étiquette déjà posée. */
+    private fun libre(r: RectF, poses: MutableList<RectF>): RectF {
+        var essais = 0
+        while (essais < 6 && poses.any { RectF.intersects(it, r) }) {
+            r.offset(0f, r.height() + 2f)
+            essais++
         }
-        if (libelle.isBlank()) return
-        val p = texte(Couleurs.de(e.type).let { if (e.type == TypeElement.MEUBLE || e.type == TypeElement.FENETRE) Couleurs.ENCRE else it }, o.texte * 0.62f, gras = e.type.enMouvement)
-        val fond = plein(Couleurs.PAPIER, 200)
+        poses.add(RectF(r))
+        return r
+    }
+
+    private fun ligne(c: Canvas, libelle: String, cx: Float, haut: Float, p: Paint, poses: MutableList<RectF>): Float {
         val w = p.measureText(libelle)
-        val decalage = (maxOf(e.largeur, e.profondeur).coerceAtMost(0.6) / 2 * vue.echelle).toFloat() + o.texte * 0.75f
-        val x = vue.sx(e.x) - w / 2
-        val y = vue.sy(e.y) + decalage
-        c.drawRoundRect(RectF(x - 4, y - o.texte * 0.6f, x + w + 4, y + o.texte * 0.18f), 6f, 6f, fond)
-        c.drawText(libelle, x, y, p)
-        /* Sous le nom d'un projecteur : sa puissance, sa gélatine, son circuit. */
-        if (e.type == TypeElement.PROJECTEUR) {
-            val detail = SymbolesPlan.etiquette(e, modele(e, o))
-            if (detail.isNotBlank()) {
-                val pd = texte(Couleurs.GRIS, o.texte * 0.5f)
-                val wd = pd.measureText(detail)
-                val xd = vue.sx(e.x) - wd / 2
-                val yd = y + o.texte * 0.62f
-                c.drawRoundRect(RectF(xd - 4, yd - o.texte * 0.5f, xd + wd + 4, yd + o.texte * 0.15f), 6f, 6f, fond)
-                c.drawText(detail, xd, yd, pd)
+        val h = p.textSize * 1.25f
+        val r = libre(RectF(cx - w / 2 - 5, haut, cx + w / 2 + 5, haut + h), poses)
+        c.drawRoundRect(r, 5f, 5f, plein(pal.papier, 215))
+        c.drawText(libelle, r.left + 5, r.bottom - h * 0.27f, p)
+        return r.bottom
+    }
+
+    /** Sous un projecteur, son numéro dans un cercle ; les détails si le plan les demande. Rien ne se chevauche. */
+    private fun etiquettes(c: Canvas, plan: PlanSol, vue: VueSol, o: OptionsDessin, choisis: Set<Long>) {
+        val poses = mutableListOf<RectF>()
+        val numeros = PlanDeFeu.numeros(plan)
+        val encre = texte(pal.encre, o.texte * 0.58f)
+        val gris = texte(pal.gris, o.texte * 0.5f)
+        plan.elements.forEach { e ->
+            val cx = vue.sx(e.x)
+            val sous = if (symbolique(e.type)) demi(e, vue, o) * 1.2f + 4f
+            else (maxOf(e.largeur, e.profondeur).coerceAtMost(0.6) / 2 * vue.echelle).toFloat() + o.texte * 0.3f
+            val haut = vue.sy(e.y) + sous
+            when (e.type) {
+                TypeElement.PROJECTEUR -> {
+                    val n = (numeros[e.identifiant] ?: 0).toString()
+                    val r = o.texte * 0.44f
+                    val rond = libre(RectF(cx - r, haut, cx + r, haut + 2 * r), poses)
+                    c.drawCircle(rond.centerX(), rond.centerY(), r, plein(pal.carton))
+                    c.drawCircle(rond.centerX(), rond.centerY(), r, trait(pal.encre, maxOf(1.3f, o.texte * 0.05f)))
+                    val pn = texte(pal.encre, r * (if (n.length > 2) 0.85f else 1.1f), gras = true).apply { textAlign = Paint.Align.CENTER }
+                    c.drawText(n, rond.centerX(), rond.centerY() + pn.textSize * 0.35f, pn)
+                    if (plan.details) {
+                        val m = modele(e, o)
+                        var y = ligne(c, e.nom.ifBlank { m?.nom ?: "Projecteur" }, cx, rond.bottom + 2f, encre, poses)
+                        val detail = SymbolesPlan.etiquette(e, m)
+                        if (detail.isNotBlank()) y = ligne(c, detail, cx, y, gris, poses)
+                    }
+                }
+                TypeElement.CAMERA -> ligne(
+                    c,
+                    listOfNotNull(e.libelle, e.focaleMm?.let { nombreCourt(it, 0) + " mm" }, e.plans.takeIf { it.isNotBlank() }?.let { "pl. $it" }).joinToString(" · "),
+                    cx, haut, texte(pal.encre, o.texte * 0.58f, gras = true), poses
+                )
+                TypeElement.COMEDIEN -> ligne(c, e.libelle, cx, haut, texte(pal.encre, o.texte * 0.58f, gras = true), poses)
+                TypeElement.MUR -> {
+                    /* La cote du mur, quand on le trace ou qu'il est choisi. */
+                    val cote = if (o.cotes || e.identifiant in choisis) nombreCourt(if (o.metres) e.largeur else Unites.pieds(e.largeur), 2) + if (o.metres) " m" else " ft" else ""
+                    val libelle = listOf(e.nom, cote).filter { it.isNotBlank() }.joinToString(" · ")
+                    if (libelle.isNotBlank()) ligne(c, libelle, cx, vue.sy(e.y) + o.texte * 0.3f, gris, poses)
+                }
+                else -> if (e.nom.isNotBlank()) ligne(c, e.nom, cx, haut, gris, poses)
             }
         }
     }
 
-    private fun selection(c: Canvas, e: ElementSol, vue: VueSol) {
-        val r = (maxOf(e.largeur, e.profondeur, 0.6) / 2 * vue.echelle).toFloat() + 10f
-        c.drawCircle(vue.sx(e.x), vue.sy(e.y), r, trait(Couleurs.SELECTION, 3f).apply { pathEffect = DashPathEffect(floatArrayOf(10f, 6f), 0f) })
-        /* La poignée de rotation, dans la direction de l'élément. */
+    /** Le rayon de l'anneau de sélection de [e], en pixels. */
+    fun rayonSelection(e: ElementSol, vue: VueSol, texte: Float, aLEchelle: Boolean): Float =
+        if (symbolique(e.type)) demiSymbole(e, vue, texte, aLEchelle) * 1.45f + 8f
+        else maxOf((maxOf(e.largeur, e.profondeur) / 2 * vue.echelle).toFloat(), texte * 0.6f) + texte * 0.5f
+
+    /** Où se trouve la poignée de rotation de [e], à l'écran : sur l'anneau, vers l'avant. */
+    fun poigneeRotation(e: ElementSol, vue: VueSol, texte: Float, aLEchelle: Boolean): Pair<Float, Float> {
+        val r = rayonSelection(e, vue, texte, aLEchelle)
         val (dx, dy) = Sol.direction(e.rotation)
-        val hx = vue.sx(e.x) + (dx * (r + 22)).toFloat()
-        val hy = vue.sy(e.y) + (dy * (r + 22)).toFloat()
-        c.drawLine(vue.sx(e.x) + (dx * r).toFloat(), vue.sy(e.y) + (dy * r).toFloat(), hx, hy, trait(Couleurs.SELECTION, 2.5f))
-        c.drawCircle(hx, hy, 11f, plein(Couleurs.SELECTION))
+        return (vue.sx(e.x) + (dx * r).toFloat()) to (vue.sy(e.y) + (dy * r).toFloat())
     }
 
-    /** Où se trouve la poignée de rotation de [e], à l'écran. */
-    fun poigneeRotation(e: ElementSol, vue: VueSol): Pair<Float, Float> {
-        val r = (maxOf(e.largeur, e.profondeur, 0.6) / 2 * vue.echelle).toFloat() + 10f
-        val (dx, dy) = Sol.direction(e.rotation)
-        return (vue.sx(e.x) + (dx * (r + 22)).toFloat()) to (vue.sy(e.y) + (dy * (r + 22)).toFloat())
+    /** Les deux bouts d'un élément en trait, à l'écran : d'abord le gauche (−), puis le droit (+). */
+    fun bouts(e: ElementSol, vue: VueSol): List<Pair<Float, Float>> {
+        val r = Math.toRadians(e.rotation)
+        val dx = cos(r) * e.largeur / 2
+        val dy = sin(r) * e.largeur / 2
+        return listOf(vue.sx(e.x - dx) to vue.sy(e.y - dy), vue.sx(e.x + dx) to vue.sy(e.y + dy))
+    }
+
+    private fun selection(c: Canvas, e: ElementSol, vue: VueSol, o: OptionsDessin, seul: Boolean) {
+        val r = rayonSelection(e, vue, o.texte, reel)
+        val x = vue.sx(e.x)
+        val y = vue.sy(e.y)
+        c.drawCircle(x, y, r, trait(pal.selection, 2f).apply { alpha = if (seul) 150 else 255 })
+        if (!seul) return
+        /* L'anneau fait tourner : sa poignée est vers l'avant. */
+        val (hx, hy) = poigneeRotation(e, vue, o.texte, reel)
+        val t = o.texte * 0.3f
+        c.drawCircle(hx, hy, t, plein(pal.selection))
+        c.drawCircle(hx, hy, t, trait(pal.carton, 2f))
+        if (e.type.enTrait) bouts(e, vue).forEach { (bx, by) ->
+            c.drawRect(RectF(bx - t, by - t, bx + t, by + t), plein(pal.carton))
+            c.drawRect(RectF(bx - t, by - t, bx + t, by + t), trait(pal.selection, 2.5f))
+        }
     }
 
     /* ── Repères ───────────────────────────────────────────────────────── */
@@ -481,8 +601,8 @@ object DessinSol {
         val r = o.texte * 1.25f
         val cx = largeur - r - o.texte * 0.6f
         val cy = r + o.texte * 0.6f
-        c.drawCircle(cx, cy, r, plein(0xFFFFFFFF.toInt(), 225))
-        c.drawCircle(cx, cy, r, trait(Couleurs.GRIS, 1.5f))
+        c.drawCircle(cx, cy, r, plein(pal.carton, 225))
+        c.drawCircle(cx, cy, r, trait(pal.gris, 1.5f))
         val (nx, ny) = Sol.direction(plan.nordDeg)
         val pointe = Path().apply {
             moveTo(cx + (nx * r * 0.85).toFloat(), cy + (ny * r * 0.85).toFloat())
@@ -490,26 +610,26 @@ object DessinSol {
             lineTo(cx + (ny * r * 0.22).toFloat(), cy - (nx * r * 0.22).toFloat())
             close()
         }
-        c.drawPath(pointe, plein(Couleurs.CAMERA))
-        val n = texte(Couleurs.ENCRE, o.texte * 0.55f, gras = true)
+        c.drawPath(pointe, plein(pal.encre))
+        val n = texte(pal.encre, o.texte * 0.55f, gras = true)
         c.drawText("N", cx + (nx * r * 1.0).toFloat() - n.measureText("N") / 2 - (if (nx < -0.5) 8 else 0), cy + (ny * r * 1.0).toFloat() + (if (ny > 0.5) o.texte * 0.5f else -2f), n)
 
         if (!plan.soleil) return
         val s = soleilDuPlan(plan) ?: return
         val sx = cx - 2.6f * r
-        c.drawCircle(sx, cy, r, plein(0xFFFFFFFF.toInt(), 225))
-        c.drawCircle(sx, cy, r, trait(Couleurs.GRIS, 1.5f))
+        c.drawCircle(sx, cy, r, plein(pal.carton, 225))
+        c.drawCircle(sx, cy, r, trait(pal.gris, 1.5f))
         val (dx, dy) = Sol.direction(Sol.soleilSurPlan(plan.nordDeg, s.azimut))
         val px = sx + (dx * r * 0.75).toFloat()
         val py = cy + (dy * r * 0.75).toFloat()
         if (s.hauteur > -0.8) {
-            c.drawCircle(px, py, r * 0.22f, plein(Couleurs.SOLEIL))
+            c.drawCircle(px, py, r * 0.22f, plein(pal.soleil))
             /* La lumière part du soleil et traverse le plan. */
-            c.drawLine(px, py, sx - (dx * r * 0.7).toFloat(), cy - (dy * r * 0.7).toFloat(), trait(Couleurs.SOLEIL, 3f))
+            c.drawLine(px, py, sx - (dx * r * 0.7).toFloat(), cy - (dy * r * 0.7).toFloat(), trait(pal.soleil, 3f))
         } else {
-            c.drawCircle(px, py, r * 0.18f, trait(Couleurs.GRIS, 2f))
+            c.drawCircle(px, py, r * 0.18f, trait(pal.gris, 2f))
         }
-        val t = texte(Couleurs.GRIS, o.texte * 0.45f)
+        val t = texte(pal.gris, o.texte * 0.45f)
         val ligne = if (s.hauteur > -0.8) nombreCourt(s.hauteur, 0) + "°" else "nuit"
         c.drawText(ligne, sx - t.measureText(ligne) / 2, cy + r + o.texte * 0.55f, t)
     }
@@ -522,69 +642,46 @@ object DessinSol {
         val longueur = (pas * unite * vue.echelle).toFloat()
         val x = o.texte * 0.7f
         val y = hauteur - o.texte * 0.9f
-        c.drawLine(x, y, x + longueur, y, trait(Couleurs.ENCRE, 3f))
-        c.drawLine(x, y - 8, x, y + 8, trait(Couleurs.ENCRE, 2f))
-        c.drawLine(x + longueur, y - 8, x + longueur, y + 8, trait(Couleurs.ENCRE, 2f))
+        c.drawLine(x, y, x + longueur, y, trait(pal.encre, 2f))
+        c.drawLine(x, y - 8, x, y + 8, trait(pal.encre, 2f))
+        c.drawLine(x + longueur, y - 8, x + longueur, y + 8, trait(pal.encre, 2f))
         val libelle = nombreCourt(pas, 2) + if (o.metres) " m" else " ft"
-        c.drawText(libelle, x, y - 12, texte(Couleurs.ENCRE, o.texte * 0.5f))
+        c.drawText(libelle, x, y - 12, texte(pal.encre, o.texte * 0.5f))
     }
 
+    /** La légende : une ligne par forme présente, une par source. Jamais deux fois la même. */
     private fun legende(c: Canvas, plan: PlanSol, largeur: Int, hauteur: Int, o: OptionsDessin) {
-        val types = TypeElement.entries.filter { t -> plan.elements.any { it.type == t } }
-        if (types.isEmpty()) return
-        val lignes = mutableListOf<Pair<Int, String>>()
-        types.forEach { t -> lignes.add(Couleurs.de(t) to t.pluriel) }
-        plan.elements.filter { it.type == TypeElement.CAMERA }.forEach { cam ->
-            lignes.add(Couleurs.CAMERA to "  " + cam.libelle + listOfNotNull(
-                cam.focaleMm?.let { nombreCourt(it, 0) + " mm" },
-                cam.hauteur?.let { "h " + nombreCourt(it, 2) + " m" },
-                cam.plans.takeIf { it.isNotBlank() }?.let { "plans $it" }
-            ).joinToString(" · ", prefix = " : "))
-        }
-        plan.elements.filter { it.type == TypeElement.PROJECTEUR }.forEach { p ->
-            val m = modele(p, o)
-            val nom = p.nom.ifBlank { m?.nomComplet ?: "Projecteur" }
-            val detail = SymbolesPlan.etiquette(p, m)
-            lignes.add(SymbolesSol.couleur(p, m) to "  " + nom + (p.hauteur?.let { " · h " + nombreCourt(it, 2) + " m" } ?: "") +
-                (if (detail.isNotBlank()) " · $detail" else ""))
-        }
-        /* La clé des symboles et des sources présents sur le plan. */
-        val projos = plan.elements.filter { it.type == TypeElement.PROJECTEUR }
-        val symboles = projos.map { SymbolesPlan.symbole(it, modele(it, o)) }.distinct()
-        val sources = projos.mapNotNull { SymbolesPlan.source(it, modele(it, o)) }.distinct()
-        val cle = symboles.map { it.libelle } + sources.map { "${it.lettre} = ${it.libelle}" }
-        val t = texte(Couleurs.ENCRE, o.texte * 0.48f)
-        val pas = o.texte * 0.66f
-        val w = (lignes.maxOf { t.measureText(it.second) } + o.texte * 1.2f).coerceAtMost(largeur * 0.6f)
-        val pasCle = o.texte * 0.95f
-        val h = pas * lignes.size + o.texte * 0.5f + if (cle.isEmpty()) 0f else pasCle * symboles.size + pas * sources.size + o.texte * 0.3f
+        val (formes, sources) = PlanDeFeu.legende(plan) { modele(it, o) }
+        val libelles = formes.map { it.libelle } + sources.map { it.lettre + "  " + it.libelle }
+        if (libelles.isEmpty()) return
+        val t = texte(pal.encre, o.texte * 0.5f)
+        val pas = o.texte * 0.95f
+        val w = (libelles.maxOf { t.measureText(it) } + o.texte * 1.9f).coerceAtMost(largeur * 0.7f)
+        val h = pas * libelles.size + o.texte * 0.4f
         val x = largeur - w - o.texte * 0.4f
         val y = hauteur - h - o.texte * 0.4f
-        c.drawRoundRect(RectF(x, y, x + w, y + h), 10f, 10f, plein(0xFFFFFFFF.toInt(), 230))
-        c.drawRoundRect(RectF(x, y, x + w, y + h), 10f, 10f, trait(Couleurs.GRILLE_FORTE, 1.5f))
-        lignes.forEachIndexed { i, (couleur, libelle) ->
-            val ly = y + o.texte * 0.25f + pas * (i + 1) - pas * 0.25f
-            c.drawCircle(x + o.texte * 0.4f, ly - pas * 0.25f, o.texte * 0.14f, plein(couleur))
-            c.drawText(libelle, x + o.texte * 0.75f, ly, t)
-        }
-        var ly = y + o.texte * 0.25f + pas * lignes.size + o.texte * 0.3f
-        symboles.forEach { s ->
+        c.drawRoundRect(RectF(x, y, x + w, y + h), 8f, 8f, plein(pal.carton, 235))
+        c.drawRoundRect(RectF(x, y, x + w, y + h), 8f, 8f, trait(pal.grilleForte, 1.2f))
+        var ly = y + o.texte * 0.2f
+        formes.forEach { s ->
             c.save()
-            c.translate(x + o.texte * 0.5f, ly + pasCle * 0.45f)
-            SymbolesSol.dessiner(c, s, o.texte * 0.22f, Couleurs.GRIS)
+            c.translate(x + o.texte * 0.7f, ly + pas * 0.5f)
+            SymbolesSol.dessiner(c, s, o.texte * 0.26f, pal.gris, pal.encre, pal.carton)
             c.restore()
-            c.drawText(s.libelle, x + o.texte * 1.1f, ly + pasCle * 0.6f, t)
-            ly += pasCle
+            c.drawText(s.libelle, x + o.texte * 1.45f, ly + pas * 0.68f, t)
+            ly += pas
         }
         sources.forEach { src ->
-            c.drawCircle(x + o.texte * 0.4f, ly + pas * 0.5f, o.texte * 0.14f, plein(SymbolesSol.couleur(src)))
-            c.drawText("${src.lettre} : ${src.libelle}", x + o.texte * 0.75f, ly + pas * 0.75f, t)
+            c.drawCircle(x + o.texte * 0.7f, ly + pas * 0.5f, o.texte * 0.2f, plein(SymbolesSol.couleur(src)))
+            c.drawText(src.lettre + "  " + src.libelle, x + o.texte * 1.45f, ly + pas * 0.68f, t)
             ly += pas
         }
     }
 
     /** Le plan entier en image, avec un bandeau de titre : pour le partage et le PDF. */
+    @Synchronized
     fun image(plan: PlanSol, largeur: Int, hauteur: Int, titre: String, sousTitre: String, o: OptionsDessin): Bitmap {
+        pal = o.palette
         val image = Bitmap.createBitmap(largeur, hauteur, Bitmap.Config.ARGB_8888)
         val c = Canvas(image)
         val bandeau = o.texte * 2.6f
@@ -595,10 +692,10 @@ object DessinSol {
         c.clipRect(0f, 0f, largeur.toFloat(), h.toFloat())
         dessiner(c, plan, largeur, h, vue, o.copy(selection = null))
         c.restore()
-        c.drawRect(0f, 0f, largeur.toFloat(), bandeau, plein(0xFFFFFFFF.toInt()))
-        c.drawLine(0f, bandeau, largeur.toFloat(), bandeau, trait(Couleurs.GRILLE_FORTE, 2f))
-        c.drawText(titre, o.texte * 0.7f, o.texte * 1.25f, texte(Couleurs.ENCRE, o.texte * 0.95f, gras = true))
-        c.drawText(sousTitre, o.texte * 0.7f, o.texte * 2.15f, texte(Couleurs.GRIS, o.texte * 0.55f))
+        c.drawRect(0f, 0f, largeur.toFloat(), bandeau, plein(pal.carton))
+        c.drawLine(0f, bandeau, largeur.toFloat(), bandeau, trait(pal.grilleForte, 2f))
+        c.drawText(titre, o.texte * 0.7f, o.texte * 1.25f, texte(pal.encre, o.texte * 0.95f, gras = true))
+        c.drawText(sousTitre, o.texte * 0.7f, o.texte * 2.15f, texte(pal.gris, o.texte * 0.55f))
         return image
     }
 

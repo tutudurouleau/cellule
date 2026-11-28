@@ -100,7 +100,10 @@ object PlansSol {
             longitude = o.reel("lon"),
             carte = o.optBoolean("carte", false),
             plafond = o.reel("plafond"),
-            notes = o.optString("notes", "")
+            notes = o.optString("notes", ""),
+            faisceaux = o.optBoolean("faisceaux", false),
+            details = o.optBoolean("details", false),
+            symbolesEchelle = o.optBoolean("symEchelle", false)
         )
     }
 
@@ -134,7 +137,8 @@ object PlansSol {
             symbole = o.optString("symbole", ""),
             lampe = o.optString("lampe", ""),
             gelatine = o.optString("gelatine", ""),
-            notes = o.optString("notes", "")
+            notes = o.optString("notes", ""),
+            numero = if (o.has("num")) o.optInt("num", 0).takeIf { it > 0 } else null
         )
     }
 
@@ -158,6 +162,7 @@ object PlansSol {
         if (e.symbole.isNotBlank()) o.put("symbole", e.symbole)
         if (e.lampe.isNotBlank()) o.put("lampe", e.lampe)
         if (e.gelatine.isNotBlank()) o.put("gelatine", e.gelatine)
+        e.numero?.let { o.put("num", it) }
         return o
     }
 
@@ -173,6 +178,9 @@ object PlansSol {
         p.latitude?.let { o.put("lat", it) }
         p.longitude?.let { o.put("lon", it) }
         p.plafond?.let { o.put("plafond", it) }
+        if (p.faisceaux) o.put("faisceaux", true)
+        if (p.details) o.put("details", true)
+        if (p.symbolesEchelle) o.put("symEchelle", true)
         return o
     }
 

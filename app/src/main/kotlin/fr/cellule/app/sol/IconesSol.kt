@@ -64,6 +64,34 @@ internal val IconeMenuSol = icone("menu") {
     moveTo(17.8f, 12f); arcTo(1.2f, 1.2f, 0f, true, true, 20.2f, 12f); arcTo(1.2f, 1.2f, 0f, true, true, 17.8f, 12f); close()
 }
 
+/** Une flèche en arc : tourner de 90°. */
+internal val IconeTournerSol = icone("tourner") {
+    moveTo(12f, 5f); arcTo(7f, 7f, 0f, true, true, 5f, 12f)
+    moveTo(2.5f, 14.5f); lineTo(5f, 12f); lineTo(7.5f, 14.5f)
+}
+
+/** Deux curseurs : les réglages de l'élément. */
+internal val IconeReglagesSol = icone("reglages-sol") {
+    moveTo(4f, 8f); lineTo(20f, 8f)
+    moveTo(4f, 16f); lineTo(20f, 16f)
+    moveTo(9f, 5.5f); lineTo(9f, 10.5f)
+    moveTo(15f, 13.5f); lineTo(15f, 18.5f)
+}
+
+/** Deux calques : ce que le plan affiche. */
+internal val IconeAffichageSol = icone("affichage") {
+    moveTo(12f, 4f); lineTo(20f, 9f); lineTo(12f, 14f); lineTo(4f, 9f); close()
+    moveTo(4f, 13.5f); lineTo(12f, 18.5f); lineTo(20f, 13.5f)
+}
+
+/** Un tableau : la feuille de patch. */
+internal val IconeTableauSol = icone("tableau") {
+    moveTo(4f, 5f); lineTo(20f, 5f); lineTo(20f, 19f); lineTo(4f, 19f); close()
+    moveTo(4f, 10f); lineTo(20f, 10f)
+    moveTo(4f, 14.5f); lineTo(20f, 14.5f)
+    moveTo(9f, 5f); lineTo(9f, 19f)
+}
+
 internal val IconeDupliquerSol = icone("dupliquer") {
     moveTo(8f, 8f); lineTo(19f, 8f); lineTo(19f, 19f); lineTo(8f, 19f); close()
     moveTo(5f, 15f); lineTo(5f, 5f); lineTo(15f, 5f)
