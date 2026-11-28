@@ -399,10 +399,7 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                         }
                     }
                 }
-                Onglets(VuePlan.entries.toList(), vuePlan, { it.libelle }) {
-                    vuePlan = it
-                    panneau = null
-                }
+                /* Les vues Caméra et Côté sont masquées le temps d'être reprises : seul le plan vu de dessus s'affiche. */
 
                 when (vuePlan) {
                     VuePlan.DESSUS -> {
