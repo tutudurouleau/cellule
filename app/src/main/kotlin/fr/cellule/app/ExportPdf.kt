@@ -89,6 +89,19 @@ object ExportPdf {
             page = null
         }
 
+        /** Une page A4 en paysage, dessinée d'un bloc par [dessin] : la planche d'un plan au sol. */
+        fun pagePaysage(dessin: (Canvas) -> Unit) {
+            fermer()
+            numero++
+            val p = document.startPage(PdfDocument.PageInfo.Builder(HAUTEUR, LARGEUR, numero).create())
+            dessin(p.canvas)
+            val pied = pinceau(8f, GRIS)
+            p.canvas.drawText(piedDePage, 24f, LARGEUR - 9f, pied)
+            val n = numero.toString()
+            p.canvas.drawText(n, HAUTEUR - 24f - pied.measureText(n), LARGEUR - 9f, pied)
+            document.finishPage(p)
+        }
+
         private fun mise(texte: String, p: TextPaint, largeur: Float): StaticLayout =
             StaticLayout.Builder.obtain(texte, 0, texte.length, p, largeur.toInt().coerceAtLeast(20))
                 .setLineSpacing(1.5f, 1f)
@@ -407,24 +420,22 @@ object ExportPdf {
     /* ── Plans au sol ───────────────────────────────────────────────────── */
 
     private fun pagePlanSol(contexte: Context, r: Redaction, plan: PlanSol, enTete: String, metres: Boolean) {
+        /* D'abord la planche, en A4 paysage ; puis le texte, en portrait. */
+        val patch = fr.cellule.core.PlanDeFeu.tableau(plan) { if (it.projecteur.isBlank()) null else MonMateriel.projecteur(it.projecteur) }
+        var listes = 0
+        r.pagePaysage { toile -> listes = planche(contexte, toile, plan, enTete, metres, patch) }
         r.nouvellePage()
         if (enTete.isNotBlank()) r.texte(enTete, pinceau(8.5f, GRIS), apres = 4f)
         r.texte("PLAN AU SOL", pinceau(8.5f, ACCENT, gras = true), apres = 2f)
         r.texte(plan.nom, pinceau(18f, ENCRE, gras = true), apres = 8f)
-        val image = ImageSol.rendre(contexte, plan, 1800, 1300, metres, plan.nom, enTete)
-        val h = UTILE * image.height / image.width
-        r.toile.drawBitmap(image, null, RectF(MARGE, r.y, MARGE + UTILE, r.y + h), Paint(Paint.FILTER_BITMAP_FLAG))
-        image.recycle()
-        r.y += h + 12f
         ImageSol.infos(plan).forEach { (intitule, valeur) ->
             if (r.reste() < 30f) r.nouvellePage()
             r.ligne(intitule, valeur)
         }
-        /* Le cartouche, puis le tableau des projecteurs en entier. */
         if (plan.lieu.isNotBlank()) r.ligne("Lieu", plan.lieu)
         if (plan.chefOperateur.isNotBlank()) r.ligne("Chef opérateur", plan.chefOperateur)
-        val patch = fr.cellule.core.PlanDeFeu.tableau(plan) { if (it.projecteur.isBlank()) null else MonMateriel.projecteur(it.projecteur) }
-        if (patch.isNotEmpty()) {
+        /* Le tableau des projecteurs en entier, s'il n'a pas tenu sur la planche. */
+        if (patch.size > listes) {
             if (r.reste() < 80f) r.nouvellePage()
             r.rubrique("Projecteurs")
             patch.forEach { l ->
@@ -480,6 +491,138 @@ object ExportPdf {
             vue.recycle()
             r.y += hauteurImage + 8f
         }
+    }
+
+    /** Les échelles des plans techniques : on prend la plus grande où tout le plan tient. */
+    private val ECHELLES = listOf(10, 15, 20, 25, 30, 40, 50, 60, 75, 100, 125, 150, 200, 250, 300, 400, 500, 750, 1000, 1500, 2000, 2500, 5000)
+
+    /** Un texte coupé d'un « … » pour tenir dans [largeur]. */
+    private fun couper(texte: String, p: Paint, largeur: Float): String {
+        if (p.measureText(texte) <= largeur) return texte
+        var t = texte
+        while (t.isNotEmpty() && p.measureText("$t…") > largeur) t = t.dropLast(1)
+        return "$t…"
+    }
+
+    private fun dateFrancaise(jour: java.time.LocalDate): String =
+        jour.format(java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.FRANCE))
+
+    /**
+     * La planche d'un plan au sol, en A4 paysage : le plan en vectoriel à une échelle normalisée
+     * (nord, échelle graphique, légende, cotes des murs), à droite le tableau des projecteurs et le
+     * cartouche. Rend le nombre de projecteurs que le tableau a pu lister.
+     */
+    private fun planche(contexte: Context, toile: Canvas, plan: PlanSol, enTete: String, metres: Boolean, patch: List<fr.cellule.core.LignePatch>): Int {
+        val pl = HAUTEUR.toFloat()
+        val ph = LARGEUR.toFloat()
+        val m = 24f
+        val colonne = 214f
+        val x0 = pl - m - colonne
+        val filet = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ENCRE; style = Paint.Style.STROKE; strokeWidth = 0.8f }
+        val filetFin = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = FILET; strokeWidth = 0.5f }
+
+        /* Le plan, à deux unités par point : les traits restent fins à l'impression. */
+        val k = 2f
+        val zone = RectF(m, m, x0, ph - m)
+        val w = (zone.width() * k).toInt()
+        val h = (zone.height() * k).toInt()
+        val texte = 12f * k
+        val b = fr.cellule.core.Sol.bornes(plan)
+        val lm = (b[2] - b[0]).coerceAtLeast(1.0)
+        val hm = (b[3] - b[1]).coerceAtLeast(1.0)
+        val marge = texte * 3
+        val ajustee = minOf((w - 2 * marge) / lm, (h - 2 * marge) / hm)
+        /* Un point vaut 25,4 / 72 mm : l'échelle 1:N du plan imprimé, arrondie à l'échelle normalisée suivante. */
+        val mmParUnite = 25.4 / 72.0 / k
+        val rapportAjuste = 1000.0 / (ajustee * mmParUnite)
+        val rapport = ECHELLES.firstOrNull { it >= rapportAjuste }?.toDouble() ?: rapportAjuste
+        val e = (1000.0 / (rapport * mmParUnite)).toFloat()
+        val cx = (b[0] + b[2]) / 2
+        val cy = (b[1] + b[3]) / 2
+        val vue = fr.cellule.app.sol.VueSol(e, (w / 2f - cx * e).toFloat(), (h / 2f - cy * e).toFloat())
+        val enLigne = plan.carte && reseauDisponible(contexte)
+        toile.save()
+        toile.clipRect(zone)
+        toile.translate(zone.left, zone.top)
+        toile.scale(1 / k, 1 / k)
+        fr.cellule.app.sol.DessinSol.dessiner(
+            toile, plan.copy(legende = true), w, h, vue,
+            fr.cellule.app.sol.OptionsDessin(
+                texte = texte,
+                metres = metres,
+                tuile = if (plan.carte) { z, x, y -> if (enLigne) TuilesOsm.tuile(contexte, z, x, y) else TuilesOsm.enMemoire(z, x, y) } else null,
+                projecteurs = { MonMateriel.projecteur(it) },
+                cotes = true
+            )
+        )
+        toile.restore()
+        toile.drawRect(RectF(m, m, pl - m, ph - m), filet)
+        toile.drawLine(x0, m, x0, ph - m, filet)
+
+        /* Le tableau des projecteurs. */
+        val px = x0 + 8f
+        val bas = ph - m - 150f
+        var ty = m + 15f
+        toile.drawText("PROJECTEURS", px, ty, pinceau(7f, ACCENT, gras = true))
+        val colonnes = floatArrayOf(14f, 76f, 30f, 34f, 18f, 26f)
+        val petit = pinceau(6.5f, GRIS)
+        val corps = pinceau(6.8f)
+        fun rangee(cases: List<String>, p: Paint, yy: Float) {
+            var x = px
+            cases.forEachIndexed { i, t ->
+                toile.drawText(couper(t, p, colonnes[i] - 2f), x, yy, p)
+                x += colonnes[i]
+            }
+        }
+        ty += 13f
+        rangee(listOf("N°", "Modèle", "Puiss.", "Gél.", "Circ.", "Haut."), petit, ty)
+        ty += 3f
+        toile.drawLine(px, ty, pl - m - 8f, ty, filetFin)
+        val pas = 10f
+        val place = ((bas - 12f - ty) / pas).toInt()
+        val listes = if (patch.size <= place) patch.size else (place - 1).coerceAtLeast(0)
+        patch.take(listes).forEach { l ->
+            ty += pas
+            rangee(
+                listOf(
+                    l.numero.toString(),
+                    l.modele,
+                    l.puissanceW?.let { fr.cellule.core.SymbolesPlan.puissance(it) } ?: "—",
+                    l.gelatine.ifBlank { "—" },
+                    l.circuit.ifBlank { "—" },
+                    l.hauteur?.let { if (metres) nombreCourt(it, 2) + " m" else nombreCourt(fr.cellule.core.Unites.pieds(it), 1) + " ft" } ?: "—"
+                ),
+                corps, ty
+            )
+        }
+        if (patch.isEmpty()) toile.drawText("Aucun projecteur sur ce plan.", px, ty + pas + 2f, petit)
+        else if (listes < patch.size) toile.drawText(couper("… et " + (patch.size - listes) + " autres : tableau complet page suivante", petit, colonne - 16f), px, ty + pas + 2f, petit)
+
+        /* Le cartouche. */
+        toile.drawLine(x0, bas, pl - m, bas, filet)
+        var yc = bas + 15f
+        toile.drawText("PLAN DE FEU", px, yc, pinceau(7f, ACCENT, gras = true))
+        yc += 16f
+        val titre = pinceau(13f, ENCRE, gras = true)
+        toile.drawText(couper(plan.nom, titre, colonne - 16f), px, yc, titre)
+        yc += 4f
+        val intitule = pinceau(7f, GRIS)
+        val valeur = pinceau(8f)
+        val jour = runCatching { java.time.LocalDate.parse(plan.date) }.getOrNull()
+        val moment = jour?.let { dateFrancaise(it) + (if (plan.heure.isNotBlank()) ", " + plan.heure else "") } ?: ""
+        listOf(
+            "Tournage" to enTete,
+            "Date" to moment,
+            "Lieu" to plan.lieu,
+            "Chef op." to plan.chefOperateur,
+            "Échelle" to "1:" + nombreCourt(rapport, 0) + " (sur A4)"
+        ).filter { it.second.isNotBlank() }.forEach { (nom, v) ->
+            yc += 13f
+            toile.drawText(nom, px, yc, intitule)
+            toile.drawText(couper(v, valeur, colonne - 16f - 44f), px + 44f, yc, valeur)
+        }
+        toile.drawText("Édité le " + dateFrancaise(java.time.LocalDate.now()) + " · Cellule", px, ph - m - 8f, petit)
+        return listes
     }
 
     /** Le PDF d'un plan au sol seul. Bloquant : à appeler hors du fil principal. */

@@ -105,6 +105,27 @@ object PlanDeFeu {
 
     private fun projecteurs(plan: PlanSol) = plan.elements.filter { it.type == TypeElement.PROJECTEUR }
 
+    /**
+     * L'encombrement de départ d'un projecteur vu de dessus (sa largeur, en mètres), par forme.
+     * Ordres de grandeur, pas des cotes de fabricant : affichés « approx. », à corriger par élément.
+     */
+    fun tailleApprox(s: SymboleProjecteur): Double = when (s) {
+        SymboleProjecteur.FRESNEL -> 0.4
+        SymboleProjecteur.OUVERT -> 0.35
+        SymboleProjecteur.DECOUPE -> 0.35
+        SymboleProjecteur.PAR -> 0.45
+        SymboleProjecteur.PANNEAU -> 0.7
+        SymboleProjecteur.TUBE -> 1.2
+        SymboleProjecteur.BANQUE -> 1.3
+        SymboleProjecteur.BALLON -> 1.0
+        SymboleProjecteur.BOITE -> 0.9
+        SymboleProjecteur.AUTRE -> 0.5
+    }
+
+    /** La taille après un changement de modèle ou de symbole : celle de la nouvelle forme, sauf si on l'avait saisie. */
+    fun tailleApres(e: ElementSol, avant: SymboleProjecteur, apres: SymboleProjecteur): Double =
+        if (abs(e.largeur - 0.5) < 1e-9 || abs(e.largeur - tailleApprox(avant)) < 1e-9) tailleApprox(apres) else e.largeur
+
     /** Le numéro de chaque projecteur : celui qu'on lui a donné, sinon le premier libre, dans l'ordre d'ajout. */
     fun numeros(plan: PlanSol): Map<Long, Int> {
         val pris = projecteurs(plan).mapNotNull { it.numero }.toMutableSet()

@@ -66,6 +66,18 @@ class PlanDeFeuTest {
     }
 
     @Test
+    fun tailleParForme() {
+        assertEquals(1.2, PlanDeFeu.tailleApprox(SymboleProjecteur.TUBE), 1e-9)
+        val neuf = projo(1)
+        assertEquals(1.2, PlanDeFeu.tailleApres(neuf, SymboleProjecteur.FRESNEL, SymboleProjecteur.TUBE), 1e-9)
+        val fresnel = neuf.copy(largeur = PlanDeFeu.tailleApprox(SymboleProjecteur.FRESNEL))
+        assertEquals(0.7, PlanDeFeu.tailleApres(fresnel, SymboleProjecteur.FRESNEL, SymboleProjecteur.PANNEAU), 1e-9)
+        /* Une taille saisie à la main ne bouge plus. */
+        val saisi = neuf.copy(largeur = 0.77)
+        assertEquals(0.77, PlanDeFeu.tailleApres(saisi, SymboleProjecteur.FRESNEL, SymboleProjecteur.TUBE), 1e-9)
+    }
+
+    @Test
     fun guidesDAlignement() {
         val voisins = listOf(projo(1, x = 2.0, y = 5.0), projo(2, x = 2.3, y = -1.0))
         val a = PlanDeFeu.aligner(2.1, 0.0, voisins, 0.15)

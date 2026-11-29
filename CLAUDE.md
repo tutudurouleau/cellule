@@ -9,9 +9,11 @@ qui teste sur son téléphone.
   lasso, poignées, guides, pose depuis la palette, tracé des murs). Logique testée dans
   `core/PlanDeFeu.kt`. P2 fait aussi : calques et décor
   verrouillable, portes/fenêtres accrochées aux murs, machinerie et décor posés par
-  sous-type (`ObjetSol`, champ `objet`, `TypeElement.MACHINERIE`). PDF : lieu, chef
-  opérateur et tableau des projecteurs ajoutés à la page du plan ; reste à la passer en
-  A4 paysage avec un vrai cartouche. Avant, **v5.6** (versionName 5.6) : le lanceur « Tout » range chaque onglet
+  sous-type (`ObjetSol`, champ `objet`, `TypeElement.MACHINERIE`). PDF : planche du plan en
+  A4 paysage (`planche` dans `ExportPdf`, plan vectoriel à échelle normalisée, nord,
+  légende, cotes, tableau des projecteurs, cartouche lieu / chef op.), puis le texte en
+  portrait. Taille « à l'échelle » par forme (`PlanDeFeu.tailleApprox`), rotation libre
+  d'un groupe par son anneau. Avant, **v5.6** (versionName 5.6) : le lanceur « Tout » range chaque onglet
   principal en bloc, ses sous-pages dedans (`BlocLanceur`, `cleDeGroupe` dans MainActivity).
   Avant, **v5.5** La v5 (5 étapes de `docs/v5/PLAN-V5.md`)
   plus l'éditeur de plans au sol pour PC : `pc/editeur-plan.src.html`, assemblé par

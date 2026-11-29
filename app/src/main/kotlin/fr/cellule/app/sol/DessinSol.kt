@@ -361,7 +361,7 @@ object DessinSol {
             }
             TypeElement.PROJECTEUR -> {
                 val modele = modele(e, o)
-                SymbolesSol.dessiner(c, SymbolesPlan.symbole(e, modele), demi(e, vue, o), SymbolesSol.couleur(e, modele), encre, pal.carton)
+                SymbolesSol.dessiner(c, SymbolesPlan.symbole(e, modele), uniteProjecteur(e, vue, o), SymbolesSol.couleur(e, modele), encre, pal.carton)
             }
             TypeElement.MUR -> {
                 val ep = maxOf(p, 3f)
@@ -500,8 +500,14 @@ object DessinSol {
         c.restore()
         if (e.type == TypeElement.PROJECTEUR) {
             val modele = modele(e, o)
-            SymbolesPlan.source(e, modele)?.let { SymbolesSol.lettre(c, it, vue.sx(e.x), vue.sy(e.y), demi(e, vue, o), encre, pal.carton) }
+            SymbolesPlan.source(e, modele)?.let { SymbolesSol.lettre(c, it, vue.sx(e.x), vue.sy(e.y), uniteProjecteur(e, vue, o), encre, pal.carton) }
         }
+    }
+
+    /** L'unité de dessin d'un projecteur : à l'échelle, sa largeur réelle tient dans son symbole. */
+    private fun uniteProjecteur(e: ElementSol, vue: VueSol, o: OptionsDessin): Float {
+        val d = demi(e, vue, o)
+        return if (reel) d / SymbolesSol.etendue(SymbolesPlan.symbole(e, modele(e, o))) else d
     }
 
     private fun modele(e: ElementSol, o: OptionsDessin): Projecteur? = if (e.projecteur.isBlank()) null else o.projecteurs(e.projecteur)

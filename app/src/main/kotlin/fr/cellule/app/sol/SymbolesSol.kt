@@ -29,6 +29,20 @@ object SymbolesSol {
 
     fun couleur(e: ElementSol, modele: Projecteur?): Int = couleur(SymbolesPlan.source(e, modele))
 
+    /** La demi-largeur de chaque symbole, en unités de [dessiner] : pour le dessiner à sa taille réelle. */
+    fun etendue(s: SymboleProjecteur): Float = when (s) {
+        SymboleProjecteur.FRESNEL -> 0.8f
+        SymboleProjecteur.OUVERT -> 1.05f
+        SymboleProjecteur.DECOUPE -> 0.7f
+        SymboleProjecteur.PAR -> 0.85f
+        SymboleProjecteur.PANNEAU -> 1.4f
+        SymboleProjecteur.TUBE -> 1.8f
+        SymboleProjecteur.BANQUE -> 1.3f
+        SymboleProjecteur.BALLON -> 1f
+        SymboleProjecteur.BOITE -> 1.25f
+        SymboleProjecteur.AUTRE -> 1f
+    }
+
     private fun plein(c: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = c; style = Paint.Style.FILL }
     private fun trait(c: Int, l: Float) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = c; style = Paint.Style.STROKE; strokeWidth = l; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND

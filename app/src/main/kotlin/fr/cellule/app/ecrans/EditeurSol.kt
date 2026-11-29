@@ -92,6 +92,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
@@ -216,6 +217,15 @@ private fun toucher(plan: PlanSol, vue: VueSol, px: Float, py: Float): ElementSo
             abs(lx) <= e.largeur / 2 + tolerance && abs(ly) <= maxOf(e.profondeur, 0.1) / 2 + tolerance
         }
     }
+}
+
+/** L'anneau d'un groupe à l'écran : centre x, centre y et rayon, en pixels ; null s'il est vide. */
+private fun cercleGroupe(elements: List<ElementSol>, vue: VueSol, texte: Float, aLEchelle: Boolean): FloatArray? {
+    if (elements.isEmpty()) return null
+    val cx = elements.map { vue.sx(it.x) }.average().toFloat()
+    val cy = elements.map { vue.sy(it.y) }.average().toFloat()
+    val r = elements.maxOf { hypot(vue.sx(it.x) - cx, vue.sy(it.y) - cy) + DessinSol.rayonSelection(it, vue, texte, aLEchelle) }
+    return floatArrayOf(cx, cy, r + 14f)
 }
 
 private fun zoomer(v: VueSol, facteur: Float, centre: Offset, glisse: Offset): VueSol {
@@ -524,7 +534,7 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                         val bas = premier.position
                                         val outil = regle || traceMur || aPoser != null
                                         val sousLeDoigt = if (outil) null else toucher(plan, v0, bas.x, bas.y)
-                                        /* 0 : glisser le plan ; 1 : déplacer ; 2 : tourner ; 3 : allonger par un bout ; 4 : lasso. */
+                                        /* 0 : glisser le plan ; 1 : déplacer ; 2 : tourner ; 3 : allonger par un bout ; 4 : lasso ; 5 : tourner le groupe. */
                                         var mode = 0
                                         var bout = 0
                                         /* Les poignées de l'élément choisi passent avant tout le reste. */
@@ -539,6 +549,10 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                                 }
                                             }
                                         }
+                                        /* L'anneau d'un groupe : sa poignée, à droite, le fait tourner autour de son centre. */
+                                        val anneau = if (outil || groupe.size < 2) null
+                                        else cercleGroupe(plan.elements.filter { it.identifiant in groupe }, v0, taillePolice, plan.symbolesEchelle)
+                                        if (anneau != null && hypot(bas.x - (anneau[0] + anneau[2]), bas.y - anneau[1]) < 48f) mode = 5
                                         /* On attend de savoir : un toucher, un appui long, ou un glissé au-delà du seuil. */
                                         var total = Offset.Zero
                                         var leve = false
@@ -615,7 +629,7 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                             dernierTouche = sousLeDoigt?.identifiant
                                             return@awaitEachGesture
                                         }
-                                        if (attente == null && !outil) {
+                                        if (attente == null && !outil && mode == 0) {
                                             /* Appui long : sélection multiple, ou lasso dans le vide. */
                                             vibration.performHapticFeedback(HapticFeedbackType.LongPress)
                                             if (sousLeDoigt != null) {
@@ -710,6 +724,24 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                                                 plan = plan.remplacer(choisi.copy(x = (fx + ex) / 2, y = (fy + ey) / 2, largeur = l, rotation = rot))
                                                             }
                                                         }
+                                                        5 -> if (anneau != null) {
+                                                            /* Le groupe tourne autour de son centre, aimanté à 15°. */
+                                                            val a0 = atan2((bas.y - anneau[1]).toDouble(), (bas.x - anneau[0]).toDouble())
+                                                            val a1 = atan2((doigt.position.y - anneau[1]).toDouble(), (doigt.position.x - anneau[0]).toDouble())
+                                                            val delta = PlanDeFeu.calerRotation(Math.toDegrees(a1 - a0))
+                                                            val rd = Math.toRadians(delta)
+                                                            val gx = departs.values.map { it.x }.average()
+                                                            val gy = departs.values.map { it.y }.average()
+                                                            plan = plan.copy(elements = plan.elements.map { e ->
+                                                                departs[e.identifiant]?.let { o ->
+                                                                    e.copy(
+                                                                        x = gx + (o.x - gx) * cos(rd) - (o.y - gy) * sin(rd),
+                                                                        y = gy + (o.x - gx) * sin(rd) + (o.y - gy) * cos(rd),
+                                                                        rotation = Boussole.normaliser(o.rotation + delta)
+                                                                    )
+                                                                } ?: e
+                                                            })
+                                                        }
                                                         4 -> lasso = android.graphics.RectF(
                                                             minOf(bas.x, doigt.position.x), minOf(bas.y, doigt.position.y),
                                                             maxOf(bas.x, doigt.position.x), maxOf(bas.y, doigt.position.y)
@@ -765,6 +797,11 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                     points.forEach { drawCircle(couleurRegle, radius = 9f, center = it) }
                                 }
                                 if (traceMur) dernierAngle?.let { drawCircle(couleurRegle, radius = 11f, center = Offset(v.sx(it.first), v.sy(it.second))) }
+                                /* L'anneau du groupe, et sa poignée de rotation à droite. */
+                                if (groupe.size > 1) cercleGroupe(plan.elements.filter { it.identifiant in groupe }, v, taillePolice, plan.symbolesEchelle)?.let { a ->
+                                    drawCircle(couleurRegle.copy(alpha = 0.35f), radius = a[2], center = Offset(a[0], a[1]), style = Stroke(width = 2f))
+                                    drawCircle(couleurRegle, radius = 13f, center = Offset(a[0] + a[2], a[1]))
+                                }
                             }
                             val ap = aPoser
                             val consigne: Pair<String, String>? = when {
@@ -1422,13 +1459,19 @@ private fun ColumnScope.ReglagesType(e: ElementSol, metres: Boolean, reglages: R
         TypeElement.PROJECTEUR -> {
             LigneBoutons {
                 ChampReel(e.numero?.toDouble(), "N° (vide : automatique)", cle, Modifier.weight(1f)) { surChangement(e.copy(numero = it?.toInt()?.takeIf { n -> n > 0 })) }
-                ChampReel(e.largeur, "Taille approx. (m)", cle, Modifier.weight(1f)) { surChangement(e.copy(largeur = it?.takeIf { l -> l > 0 } ?: 0.5)) }
+                ChampReel(e.largeur, "Taille approx. (m)", listOf(cle, e.projecteur, e.symbole), Modifier.weight(1f)) { surChangement(e.copy(largeur = it?.takeIf { l -> l > 0 } ?: 0.5)) }
             }
             Spacer(Modifier.height(6.dp))
             val cles = listOf("") + MonMateriel.tousLesProjecteurs.map { it.identifiant }
             Deroulant("Projecteur", cles, e.projecteur.takeIf { it in cles } ?: "", { c ->
                 if (c.isBlank()) "Saisie directe" else MonMateriel.projecteur(c)?.let { MonMateriel.libelle(it) } ?: ""
-            }, Modifier.fillMaxWidth()) { surChangement(e.copy(projecteur = it)) }
+            }, Modifier.fillMaxWidth()) { id ->
+                /* La taille suit la forme du nouveau modèle, sauf si on l'avait saisie à la main. */
+                val nouveau = e.copy(projecteur = id)
+                val avant = SymbolesPlan.symbole(e, MonMateriel.projecteur(e.projecteur))
+                val apres = SymbolesPlan.symbole(nouveau, MonMateriel.projecteur(id))
+                surChangement(nouveau.copy(largeur = PlanDeFeu.tailleApres(e, avant, apres)))
+            }
             Spacer(Modifier.height(6.dp))
             val choisi = MonMateriel.projecteur(e.projecteur)
             if (choisi != null) {
@@ -1455,7 +1498,10 @@ private fun ColumnScope.ReglagesType(e: ElementSol, metres: Boolean, reglages: R
                     "Symbole", listOf("") + SymboleProjecteur.entries.map { it.name }, e.symbole,
                     { n -> SymboleProjecteur.entries.firstOrNull { it.name == n }?.libelle ?: ("Auto" + (symboleModele?.let { " : " + it.libelle } ?: "")) },
                     Modifier.weight(1.2f)
-                ) { surChangement(e.copy(symbole = it)) }
+                ) { n ->
+                    val nouveau = e.copy(symbole = n)
+                    surChangement(nouveau.copy(largeur = PlanDeFeu.tailleApres(e, SymbolesPlan.symbole(e, choisi), SymbolesPlan.symbole(nouveau, choisi))))
+                }
                 Deroulant(
                     "Source", listOf("") + SourceLampe.entries.map { it.name }, e.lampe,
                     { n -> SourceLampe.entries.firstOrNull { it.name == n }?.let { "${it.lettre} · ${it.libelle}" } ?: ("Auto" + (sourceModele?.let { " : " + it.lettre } ?: "")) },
