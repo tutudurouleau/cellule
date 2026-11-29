@@ -7,9 +7,11 @@ qui teste sur son téléphone.
   `docs/plan-de-feu/BRIEF-FABLE.md` — P1 fait (palette claire/sombre `PaletteSol`, symboles
   fins, numéros, tableau, légende sans doublon, faisceaux en dégradé, gestes : appui long,
   lasso, poignées, guides, pose depuis la palette, tracé des murs). Logique testée dans
-  `core/PlanDeFeu.kt`. Restent du brief : calques et verrou du décor, portes/fenêtres
-  accrochées aux murs, nouveaux éléments de machinerie (champ `objet`), cartouche et
-  tableau dans le PDF. Avant, **v5.6** (versionName 5.6) : le lanceur « Tout » range chaque onglet
+  `core/PlanDeFeu.kt`. P2 fait aussi : calques et décor
+  verrouillable, portes/fenêtres accrochées aux murs, machinerie et décor posés par
+  sous-type (`ObjetSol`, champ `objet`, `TypeElement.MACHINERIE`). PDF : lieu, chef
+  opérateur et tableau des projecteurs ajoutés à la page du plan ; reste à la passer en
+  A4 paysage avec un vrai cartouche. Avant, **v5.6** (versionName 5.6) : le lanceur « Tout » range chaque onglet
   principal en bloc, ses sous-pages dedans (`BlocLanceur`, `cleDeGroupe` dans MainActivity).
   Avant, **v5.5** La v5 (5 étapes de `docs/v5/PLAN-V5.md`)
   plus l'éditeur de plans au sol pour PC : `pc/editeur-plan.src.html`, assemblé par

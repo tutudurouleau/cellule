@@ -168,6 +168,8 @@ import fr.cellule.app.sol.IconeReglagesSol
 import fr.cellule.app.sol.IconeTableauSol
 import fr.cellule.app.sol.IconeTournerSol
 import fr.cellule.app.sol.PaletteSol
+import fr.cellule.app.sol.PoseSol
+import fr.cellule.core.Calque
 import fr.cellule.core.PlanDeFeu
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -202,7 +204,7 @@ private fun toucher(plan: PlanSol, vue: VueSol, px: Float, py: Float): ElementSo
     val y = vue.versPlanY(py)
     val tolerance = (34f / vue.echelle).toDouble()
     val prioritaires = listOf(TypeElement.COMEDIEN, TypeElement.CAMERA, TypeElement.PROJECTEUR, TypeElement.REPERE)
-    val candidats = plan.elements.sortedBy { if (it.type in prioritaires) 0 else 1 }
+    val candidats = PlanDeFeu.saisissables(plan).sortedBy { if (it.type in prioritaires) 0 else 1 }
     return candidats.firstOrNull { e ->
         if (e.type in prioritaires) hypot(x - e.x, y - e.y) <= maxOf(0.35, tolerance)
         else {
@@ -254,6 +256,7 @@ private fun nouvelElement(type: TypeElement, plan: PlanSol, x: Double, y: Double
         TypeElement.MEUBLE -> base.copy(largeur = 1.2, profondeur = 0.6, nom = "Meuble")
         TypeElement.REPERE -> base.copy(nom = "Repère", largeur = 0.3, profondeur = 0.3)
         TypeElement.ENERGIE -> base.copy(nom = "Groupe", largeur = 0.6, profondeur = 0.4)
+        TypeElement.MACHINERIE -> base.copy(nom = "Machinerie", largeur = 1.0, profondeur = 1.0)
     }
 }
 
@@ -305,9 +308,9 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
     /* Les réglages de l'élément choisi : ouverts par un double-toucher ou par la barre flottante. */
     var reglagesOuverts by remember { mutableStateOf(false) }
     /* L'élément choisi dans la palette, qui attend qu'on touche sa place. */
-    var aPoser by remember { mutableStateOf<TypeElement?>(null) }
+    var aPoser by remember { mutableStateOf<PoseSol?>(null) }
     /* L'élément qu'on fait glisser depuis la palette, et où est le doigt. */
-    var glisse by remember { mutableStateOf<Pair<TypeElement, Offset>?>(null) }
+    var glisse by remember { mutableStateOf<Pair<PoseSol, Offset>?>(null) }
     var origineToile by remember { mutableStateOf(Offset.Zero) }
     /* Le tracé des murs : le dernier angle posé. */
     var traceMur by remember { mutableStateOf(false) }
@@ -340,10 +343,15 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
         plan = p
         version++
     }
-    val poserA: (TypeElement, Double, Double) -> Unit = { t, x, y ->
+    val poserA: (PoseSol, Double, Double) -> Unit = { t, x, y ->
         val px = if (plan.aimanter) Sol.caler(x, plan.pasGrille) else x
         val py = if (plan.aimanter) Sol.caler(y, plan.pasGrille) else y
-        val n = nouvelElement(t, plan, px, py, reglages)
+        var n = nouvelElement(t.type, plan, px, py, reglages)
+        t.objet?.let { o -> n = n.copy(objet = o.name, nom = o.libelle, largeur = o.largeur, profondeur = o.profondeur) }
+        /* Une porte ou une fenêtre s'accroche au mur le plus proche. */
+        if (n.type == TypeElement.PORTE || n.type == TypeElement.FENETRE) {
+            PlanDeFeu.accrocher(px, py, plan.elements, 0.5)?.let { a -> n = n.copy(x = a.first, y = a.second, rotation = a.third) }
+        }
         plan = plan.copy(elements = plan.elements + n)
         selection = n.identifiant
         groupe = emptySet()
@@ -661,10 +669,19 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                                                 guideX = a.guideX
                                                                 guideY = a.guideY
                                                             }
+                                                            /* Portes et fenêtres glissent le long du mur voisin. */
+                                                            val accroche = if (mobiles.size == 1 && (prise.type == TypeElement.PORTE || prise.type == TypeElement.FENETRE))
+                                                                PlanDeFeu.accrocher(nx, ny, plan.elements, 0.5) else null
+                                                            if (accroche != null) {
+                                                                nx = accroche.first
+                                                                ny = accroche.second
+                                                                guideX = null
+                                                                guideY = null
+                                                            }
                                                             val dx = nx - prise.x
                                                             val dy = ny - prise.y
                                                             plan = plan.copy(elements = plan.elements.map { e ->
-                                                                departs[e.identifiant]?.let { o -> e.copy(x = o.x + dx, y = o.y + dy) } ?: e
+                                                                departs[e.identifiant]?.let { o -> e.copy(x = o.x + dx, y = o.y + dy, rotation = accroche?.third ?: e.rotation) } ?: e
                                                             })
                                                         }
                                                         2 -> if (choisi != null) plan.element(choisi.identifiant)?.let { e ->
@@ -705,7 +722,7 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                         } while (evenement.changes.any { it.pressed })
                                         lasso?.let { r ->
                                             val v = vue ?: v0
-                                            choisir(plan.elements.filter { r.contains(v.sx(it.x), v.sy(it.y)) }.map { it.identifiant })
+                                            choisir(PlanDeFeu.saisissables(plan).filter { r.contains(v.sx(it.x), v.sy(it.y)) }.map { it.identifiant })
                                         }
                                         lasso = null
                                         guideX = null
@@ -760,7 +777,7 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                     }
                                 } to "Fermer"
                                 traceMur -> (if (dernierAngle == null) "Mur : touche le premier angle" else "Touche l'angle suivant") to "Terminer"
-                                ap != null -> ("Touche l'endroit où poser : " + nomCourt(ap)) to "Annuler"
+                                ap != null -> ("Touche l'endroit où poser : " + ap.nom) to "Annuler"
                                 else -> null
                             }
                             if (consigne != null) {
@@ -827,7 +844,7 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                             /* L'élément qu'on glisse depuis la palette, un peu au-dessus du doigt. */
                             glisse?.let { (t, p) ->
                                 Icon(
-                                    iconeType(t), contentDescription = null, tint = MaterialTheme.colorScheme.primary,
+                                    iconeType(t.type), contentDescription = null, tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier
                                         .offset { IntOffset((p.x - origineToile.x).roundToInt() - 48, (p.y - origineToile.y).roundToInt() - 158) }
                                         .size(with(densite) { 96f.toDp() })
@@ -1151,8 +1168,8 @@ private fun PanneauCoteSol(contenu: @Composable ColumnScope.() -> Unit) {
 /** « Ajouter » : on touche un élément puis sa place sur le plan, ou on le maintient et on le glisse jusqu'à sa place. */
 @Composable
 private fun ColumnScope.GrilleAjouter(
-    surType: (TypeElement) -> Unit,
-    surGlisse: (TypeElement, Offset) -> Unit,
+    surType: (PoseSol) -> Unit,
+    surGlisse: (PoseSol, Offset) -> Unit,
     surLache: () -> Unit,
     fermer: () -> Unit
 ) {
@@ -1167,8 +1184,9 @@ private fun ColumnScope.GrilleAjouter(
     )
     FAMILLES_SOL.forEach { (famille, types) ->
         Etiquette(famille, Modifier.padding(top = 10.dp, bottom = 6.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            types.forEach { t ->
+        types.chunked(4).forEach { rangee ->
+        Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            rangee.forEach { t ->
                 var coin by remember { mutableStateOf(Offset.Zero) }
                 Column(
                     Modifier
@@ -1190,10 +1208,10 @@ private fun ColumnScope.GrilleAjouter(
                         .padding(vertical = 10.dp, horizontal = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Icon(iconeType(t), contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(22.dp))
+                    Icon(iconeType(t.type), contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(22.dp))
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        nomCourt(t),
+                        t.nom,
                         style = Detail.copy(fontSize = 11.sp, lineHeight = 13.sp),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -1202,7 +1220,8 @@ private fun ColumnScope.GrilleAjouter(
                     )
                 }
             }
-            repeat(4 - types.size) { Spacer(Modifier.weight(1f)) }
+            repeat(4 - rangee.size) { Spacer(Modifier.weight(1f)) }
+        }
         }
     }
 }
@@ -1221,6 +1240,12 @@ private fun ColumnScope.PanneauAffichage(plan: PlanSol, surChangement: (PlanSol)
     LigneInterrupteur("Grille", plan.grille) { surChangement(plan.copy(grille = it)) }
     LigneInterrupteur("Aimanter à la grille", plan.aimanter) { surChangement(plan.copy(aimanter = it)) }
     LigneInterrupteur("Soleil", plan.soleil) { surChangement(plan.copy(soleil = it)) }
+    Etiquette("Calques", Modifier.padding(top = 10.dp, bottom = 4.dp))
+    val masques = PlanDeFeu.masques(plan)
+    Calque.entries.forEach { calque ->
+        LigneInterrupteur(calque.libelle, calque !in masques) { surChangement(PlanDeFeu.montrer(plan, calque, it)) }
+    }
+    LigneInterrupteur("Verrouiller le décor", plan.decorVerrouille) { surChangement(plan.copy(decorVerrouille = it)) }
     Spacer(Modifier.height(6.dp))
     LigneBoutons {
         BoutonPlat("Lux sur les comédiens", surClic = surLumiere)
@@ -1595,6 +1620,13 @@ private fun FeuilleOptionsSol(
 
         Separateur()
         Etiquette("Affichage")
+        /* Le cartouche du plan imprimé. */
+        var lieu by remember { mutableStateOf(plan.lieu) }
+        var chef by remember { mutableStateOf(plan.chefOperateur) }
+        Champ(lieu, "Lieu (cartouche du PDF)", Modifier.fillMaxWidth()) { lieu = it; surChangement(plan.copy(lieu = it)) }
+        Spacer(Modifier.height(6.dp))
+        Champ(chef, "Chef opérateur", Modifier.fillMaxWidth()) { chef = it; surChangement(plan.copy(chefOperateur = it)) }
+        Spacer(Modifier.height(6.dp))
         LigneInterrupteur("Grille", plan.grille) { surChangement(plan.copy(grille = it)) }
         if (plan.grille) {
             ChoixSegmente(listOf(0.25, 0.5, 1.0, 2.0), plan.pasGrille, { nombreCourt(it, 2) + " m" }) { surChangement(plan.copy(pasGrille = it)) }

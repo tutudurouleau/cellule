@@ -42,6 +42,30 @@ class PlanDeFeuTest {
     }
 
     @Test
+    fun calquesEtVerrou() {
+        val mur = ElementSol(1, TypeElement.MUR, 0.0, 0.0, largeur = 4.0)
+        val plan = PlanSol(1, "p", elements = listOf(mur, projo(2), ElementSol(3, TypeElement.MACHINERIE, 1.0, 1.0, objet = "DOLLY")))
+        assertEquals(3, PlanDeFeu.visibles(plan).size)
+        val sansLumiere = PlanDeFeu.montrer(plan, Calque.LUMIERE, false)
+        assertEquals(listOf(1L, 3L), PlanDeFeu.visibles(sansLumiere).map { it.identifiant })
+        assertEquals(plan.calquesMasques, PlanDeFeu.montrer(sansLumiere, Calque.LUMIERE, true).calquesMasques)
+        assertEquals(listOf(2L, 3L), PlanDeFeu.saisissables(plan.copy(decorVerrouille = true)).map { it.identifiant })
+        assertEquals("Dolly", ListeTournage.complete(plan, { "" }, { null }, { null }).first { it.categorie == "Machinerie" && it.nom == "Dolly" }.nom)
+    }
+
+    @Test
+    fun porteAccrocheeAuMur() {
+        val mur = ElementSol(1, TypeElement.MUR, 2.0, 1.0, rotation = 0.0, largeur = 4.0)
+        val a = PlanDeFeu.accrocher(3.0, 1.2, listOf(mur), 0.4)!!
+        assertEquals(3.0, a.first, 1e-9)
+        assertEquals(1.0, a.second, 1e-9)
+        assertEquals(0.0, a.third, 1e-9)
+        /* Au-delà du bout du mur : ramenée au bout. */
+        assertEquals(4.0, PlanDeFeu.accrocher(4.2, 1.0, listOf(mur), 0.4)!!.first, 1e-9)
+        assertNull(PlanDeFeu.accrocher(3.0, 2.0, listOf(mur), 0.4))
+    }
+
+    @Test
     fun guidesDAlignement() {
         val voisins = listOf(projo(1, x = 2.0, y = 5.0), projo(2, x = 2.3, y = -1.0))
         val a = PlanDeFeu.aligner(2.1, 0.0, voisins, 0.15)

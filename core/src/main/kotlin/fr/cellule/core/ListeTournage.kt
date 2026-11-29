@@ -114,6 +114,8 @@ object ListeTournage {
                 }
                 TypeElement.DRAPEAU -> { ajouter("Machinerie", "C-stand", 1.0); ajouter("Machinerie", "Sac de lest", 1.0) }
                 TypeElement.CAMERA -> {}
+                /* La machinerie posée sur le plan se loue telle quelle. */
+                TypeElement.MACHINERIE -> ajouter("Machinerie", ObjetSol.de(e.objet)?.location ?: e.nom.ifBlank { "Machinerie" })
                 else -> {}
             }
         }

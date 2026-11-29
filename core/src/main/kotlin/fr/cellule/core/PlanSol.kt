@@ -29,7 +29,9 @@ enum class TypeElement(val libelle: String, val pluriel: String) {
     MEUBLE("Meuble", "Meubles"),
     REPERE("Repère", "Repères"),
     /** D'où vient le courant : groupe électrogène, armoire, prise. Sert au calcul des prolongs. */
-    ENERGIE("Énergie", "Énergie");
+    ENERGIE("Énergie", "Énergie"),
+    /** Pieds, cadres, praticables, dolly… : le sous-type est dans [ElementSol.objet]. */
+    MACHINERIE("Machinerie", "Machinerie");
 
     /** Les éléments qui se dessinent comme un trait (longueur = largeur, épaisseur = profondeur). */
     val enTrait: Boolean get() = this in setOf(REFLECTEUR, DIFFUSION, DRAPEAU, RAIL, MUR, FENETRE, PORTE)
@@ -83,7 +85,9 @@ data class ElementSol(
     val gelatine: String = "",
     val notes: String = "",
     /** Son numéro sur le plan de feu ; null : donné d'office, dans l'ordre d'ajout. */
-    val numero: Int? = null
+    val numero: Int? = null,
+    /** Le sous-type (nom d'un [ObjetSol]) d'un élément de machinerie, de décor ou d'énergie ; vide : aucun. */
+    val objet: String = ""
 ) {
     val libelle: String
         get() = when {
@@ -127,7 +131,14 @@ data class PlanSol(
     /** Vrai : modèle, puissance, gélatine et circuit sous chaque projecteur ; sinon son seul numéro. */
     val details: Boolean = false,
     /** Vrai : les symboles sont dessinés à leur taille réelle ; sinon à taille fixe, lisible. */
-    val symbolesEchelle: Boolean = false
+    val symbolesEchelle: Boolean = false,
+    /** Les calques cachés : noms de [Calque] séparés par des virgules. */
+    val calquesMasques: String = "",
+    /** Vrai : le décor ne se sélectionne plus ni ne bouge. */
+    val decorVerrouille: Boolean = false,
+    /** Le cartouche du plan imprimé. */
+    val lieu: String = "",
+    val chefOperateur: String = ""
 ) {
     fun element(id: Long): ElementSol? = elements.firstOrNull { it.identifiant == id }
 

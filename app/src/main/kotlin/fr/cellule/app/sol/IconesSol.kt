@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import fr.cellule.app.IconeProjecteur
 import fr.cellule.app.Onglet
 import fr.cellule.app.icone
+import fr.cellule.core.ObjetSol
 import fr.cellule.core.TypeElement
 
 /*
@@ -188,6 +189,14 @@ private val IconeEnergieSol = icone("energie") {
     moveTo(13f, 3f); lineTo(6f, 13f); lineTo(11f, 13f); lineTo(9f, 21f); lineTo(18f, 10f); lineTo(13f, 10f); close()
 }
 
+/** Un pied vu de face : la machinerie. */
+private val IconeMachinerieSol = icone("machinerie") {
+    moveTo(12f, 4f); lineTo(12f, 14f)
+    moveTo(12f, 14f); lineTo(5f, 20f)
+    moveTo(12f, 14f); lineTo(19f, 20f)
+    moveTo(8f, 6f); lineTo(16f, 6f)
+}
+
 internal fun iconeType(t: TypeElement): ImageVector = when (t) {
     TypeElement.CAMERA -> Onglet.CAMERAS.icone
     TypeElement.COMEDIEN -> IconeComedien
@@ -202,6 +211,7 @@ internal fun iconeType(t: TypeElement): ImageVector = when (t) {
     TypeElement.MEUBLE -> IconeMeuble
     TypeElement.REPERE -> IconeRepere
     TypeElement.ENERGIE -> IconeEnergieSol
+    TypeElement.MACHINERIE -> IconeMachinerieSol
 }
 
 /** Son nom court, pour la grille « Ajouter ». */
@@ -211,10 +221,24 @@ internal fun nomCourt(t: TypeElement): String = when (t) {
     else -> t.libelle
 }
 
+/** Ce qu'on pose depuis la grille « Ajouter » : un type, et parfois son sous-type. */
+internal data class PoseSol(val type: TypeElement, val objet: ObjetSol? = null) {
+    val nom: String get() = objet?.libelle ?: nomCourt(type)
+}
+
+private fun poses(vararg types: TypeElement) = types.map { PoseSol(it) }
+private fun objets(vararg o: ObjetSol) = o.map { PoseSol(it.type, it) }
+
 /** Les familles de la grille « Ajouter ». */
-internal val FAMILLES_SOL: List<Pair<String, List<TypeElement>>> = listOf(
-    "Personnes et caméra" to listOf(TypeElement.CAMERA, TypeElement.COMEDIEN, TypeElement.RAIL),
-    "Lumière" to listOf(TypeElement.PROJECTEUR, TypeElement.REFLECTEUR, TypeElement.DIFFUSION, TypeElement.DRAPEAU),
-    "Décor" to listOf(TypeElement.MUR, TypeElement.FENETRE, TypeElement.PORTE, TypeElement.MEUBLE),
-    "Repères et énergie" to listOf(TypeElement.REPERE, TypeElement.ENERGIE)
+internal val FAMILLES_SOL: List<Pair<String, List<PoseSol>>> = listOf(
+    "Personnes et caméra" to poses(TypeElement.CAMERA, TypeElement.COMEDIEN, TypeElement.RAIL) + objets(ObjetSol.DOLLY, ObjetSol.GRUE),
+    "Lumière" to poses(TypeElement.PROJECTEUR, TypeElement.REFLECTEUR, TypeElement.DIFFUSION, TypeElement.DRAPEAU),
+    "Machinerie" to objets(
+        ObjetSol.CSTAND, ObjetSol.PIED_LOURD, ObjetSol.CADRE_6, ObjetSol.CADRE_12,
+        ObjetSol.FLOPPY, ObjetSol.BORNIOL, ObjetSol.PRATICABLE, ObjetSol.ECHAFAUDAGE
+    ),
+    "Décor" to poses(TypeElement.MUR, TypeElement.FENETRE, TypeElement.PORTE, TypeElement.MEUBLE) + objets(
+        ObjetSol.TABLE, ObjetSol.CHAISE, ObjetSol.LIT, ObjetSol.CANAPE, ObjetSol.VOITURE, ObjetSol.ESCALIER, ObjetSol.ARBRE
+    ),
+    "Repères et énergie" to poses(TypeElement.REPERE, TypeElement.ENERGIE) + objets(ObjetSol.GROUPE, ObjetSol.ARMOIRE)
 )

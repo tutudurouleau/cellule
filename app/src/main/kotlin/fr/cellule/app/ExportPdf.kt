@@ -420,6 +420,27 @@ object ExportPdf {
             if (r.reste() < 30f) r.nouvellePage()
             r.ligne(intitule, valeur)
         }
+        /* Le cartouche, puis le tableau des projecteurs en entier. */
+        if (plan.lieu.isNotBlank()) r.ligne("Lieu", plan.lieu)
+        if (plan.chefOperateur.isNotBlank()) r.ligne("Chef opérateur", plan.chefOperateur)
+        val patch = fr.cellule.core.PlanDeFeu.tableau(plan) { if (it.projecteur.isBlank()) null else MonMateriel.projecteur(it.projecteur) }
+        if (patch.isNotEmpty()) {
+            if (r.reste() < 80f) r.nouvellePage()
+            r.rubrique("Projecteurs")
+            patch.forEach { l ->
+                if (r.reste() < 20f) r.nouvellePage()
+                r.ligne(
+                    "N° " + l.numero,
+                    listOfNotNull(
+                        l.modele,
+                        l.puissanceW?.let { fr.cellule.core.SymbolesPlan.puissance(it) },
+                        l.gelatine.takeIf { it.isNotBlank() },
+                        l.circuit.takeIf { it.isNotBlank() }?.let { "circ. $it" },
+                        l.hauteur?.let { "h " + fr.cellule.core.nombreCourt(it, 2) + " m" }
+                    ).joinToString(" · ")
+                )
+            }
+        }
 
         /* Ce qu'il faut louer, et ce que porte chaque circuit. */
         val location = fr.cellule.core.ListeTournage.complete(plan, PlansSol::modele, { MonMateriel.projecteur(it.projecteur) }, PlansSol::puissance)

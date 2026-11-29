@@ -10,6 +10,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import fr.cellule.app.mesure.soleilEn
 import fr.cellule.core.ElementSol
+import fr.cellule.core.ObjetSol
 import fr.cellule.core.PlanDeFeu
 import fr.cellule.core.PlanSol
 import fr.cellule.core.Projecteur
@@ -138,6 +139,7 @@ object Couleurs {
         TypeElement.MEUBLE -> MEUBLE
         TypeElement.REPERE -> REPERE
         TypeElement.ENERGIE -> ENERGIE
+        TypeElement.MACHINERIE -> RAIL
     }
 }
 
@@ -176,7 +178,9 @@ object DessinSol {
     private var reel = false
 
     @Synchronized
-    fun dessiner(c: Canvas, plan: PlanSol, largeur: Int, hauteur: Int, vue: VueSol, o: OptionsDessin) {
+    fun dessiner(c: Canvas, planEntier: PlanSol, largeur: Int, hauteur: Int, vue: VueSol, o: OptionsDessin) {
+        /* Les calques cachés ne se dessinent pas. */
+        val plan = planEntier.copy(elements = PlanDeFeu.visibles(planEntier))
         pal = o.palette
         reel = plan.symbolesEchelle
         c.drawColor(pal.papier)
@@ -186,7 +190,7 @@ object DessinSol {
 
         /* Le décor d'abord, puis la lumière, la caméra, et les gens par-dessus. */
         val ordre = listOf(
-            TypeElement.MEUBLE, TypeElement.MUR, TypeElement.FENETRE, TypeElement.PORTE, TypeElement.RAIL,
+            TypeElement.MEUBLE, TypeElement.MUR, TypeElement.FENETRE, TypeElement.PORTE, TypeElement.RAIL, TypeElement.MACHINERIE,
             TypeElement.REFLECTEUR, TypeElement.DIFFUSION, TypeElement.DRAPEAU, TypeElement.REPERE, TypeElement.ENERGIE
         )
         ordre.forEach { t -> plan.elements.filter { it.type == t }.forEach { element(c, it, vue, o) } }
@@ -376,8 +380,81 @@ object DessinSol {
                 c.drawLine(-l / 2, 0f, -l / 2, -l, trait(encre, fin * 1.4f))
             }
             TypeElement.MEUBLE -> {
-                c.drawRect(RectF(-l / 2, -p / 2, l / 2, p / 2), plein(pal.grille))
-                c.drawRect(RectF(-l / 2, -p / 2, l / 2, p / 2), trait(pal.gris, fin))
+                val cadre = RectF(-l / 2, -p / 2, l / 2, p / 2)
+                val objet = ObjetSol.de(e.objet)
+                when (objet) {
+                    ObjetSol.ARBRE -> {
+                        c.drawCircle(0f, 0f, l / 2, plein(pal.grille))
+                        c.drawCircle(0f, 0f, l / 2, trait(pal.gris, fin).apply { pathEffect = DashPathEffect(floatArrayOf(8f, 6f), 0f) })
+                        c.drawCircle(0f, 0f, maxOf(l * 0.06f, 3f), plein(pal.gris))
+                    }
+                    ObjetSol.VOITURE -> {
+                        c.drawRoundRect(cadre, l * 0.22f, l * 0.22f, plein(pal.grille))
+                        c.drawRoundRect(cadre, l * 0.22f, l * 0.22f, trait(pal.gris, fin))
+                        /* Pare-brise (l'avant est en haut) et lunette arrière. */
+                        c.drawLine(-l * 0.36f, -p * 0.2f, l * 0.36f, -p * 0.2f, trait(pal.gris, fin))
+                        c.drawLine(-l * 0.36f, p * 0.28f, l * 0.36f, p * 0.28f, trait(pal.gris, fin))
+                    }
+                    else -> {
+                        c.drawRect(cadre, plein(pal.grille))
+                        c.drawRect(cadre, trait(pal.gris, fin))
+                        when (objet) {
+                            ObjetSol.CHAISE -> c.drawLine(-l / 2, p / 2, l / 2, p / 2, trait(pal.gris, fin * 2.5f))
+                            ObjetSol.CANAPE -> c.drawRect(RectF(-l / 2, p * 0.2f, l / 2, p / 2), trait(pal.gris, fin))
+                            ObjetSol.LIT -> c.drawRect(RectF(-l * 0.38f, -p * 0.44f, l * 0.38f, -p * 0.28f), trait(pal.gris, fin))
+                            ObjetSol.ESCALIER -> {
+                                val marche = maxOf(0.28f * k, 5f)
+                                var y = -p / 2 + marche
+                                while (y < p / 2) {
+                                    c.drawLine(-l / 2, y, l / 2, y, trait(pal.gris, fin * 0.8f))
+                                    y += marche
+                                }
+                            }
+                            else -> {}
+                        }
+                    }
+                }
+            }
+            TypeElement.MACHINERIE -> {
+                val cadre = RectF(-l / 2, -p / 2, l / 2, p / 2)
+                when (ObjetSol.de(e.objet)) {
+                    ObjetSol.CSTAND, ObjetSol.PIED_LOURD -> {
+                        /* Un pied vu de dessus : trois jambes. */
+                        val r = l / 2
+                        listOf(-90.0, 30.0, 150.0).forEach { a ->
+                            c.drawLine(0f, 0f, (cos(Math.toRadians(a)) * r).toFloat(), (sin(Math.toRadians(a)) * r).toFloat(), trait(encre, fin))
+                        }
+                        c.drawCircle(0f, 0f, maxOf(r * 0.16f, 3f), plein(encre))
+                    }
+                    ObjetSol.CADRE_6, ObjetSol.CADRE_12 -> {
+                        /* La toile en pointillé, un pied à chaque bout. */
+                        c.drawLine(-l / 2, 0f, l / 2, 0f, trait(encre, fin * 1.4f).apply { pathEffect = DashPathEffect(floatArrayOf(10f, 6f), 0f) })
+                        val pied = maxOf(0.12f * k, 4f)
+                        c.drawCircle(-l / 2, 0f, pied, trait(encre, fin))
+                        c.drawCircle(l / 2, 0f, pied, trait(encre, fin))
+                    }
+                    ObjetSol.FLOPPY, ObjetSol.BORNIOL -> c.drawLine(-l / 2, 0f, l / 2, 0f, trait(encre, maxOf(5f, p)).apply { strokeCap = Paint.Cap.BUTT })
+                    ObjetSol.DOLLY -> {
+                        c.drawRoundRect(cadre, p * 0.12f, p * 0.12f, plein(pal.carton))
+                        c.drawRoundRect(cadre, p * 0.12f, p * 0.12f, trait(encre, fin))
+                        val roue = maxOf(p * 0.1f, 2.5f)
+                        listOf(-1f, 1f).forEach { sx -> listOf(-1f, 1f).forEach { sy -> c.drawCircle(sx * l * 0.38f, sy * p * 0.36f, roue, plein(encre)) } }
+                    }
+                    ObjetSol.GRUE -> {
+                        /* La base à un bout, le bras, la tête à l'autre. */
+                        c.drawLine(-l / 2, 0f, l / 2, 0f, trait(encre, fin * 1.6f))
+                        c.drawCircle(-l / 2 + p / 2, 0f, p / 2, plein(pal.carton))
+                        c.drawCircle(-l / 2 + p / 2, 0f, p / 2, trait(encre, fin))
+                        c.drawCircle(l / 2, 0f, maxOf(p * 0.2f, 3f), plein(encre))
+                    }
+                    else -> {
+                        /* Praticable, échafaudage : un plateau et ses diagonales. */
+                        c.drawRect(cadre, plein(pal.carton))
+                        c.drawRect(cadre, trait(encre, fin))
+                        c.drawLine(-l / 2, -p / 2, l / 2, p / 2, trait(pal.gris, fin * 0.8f))
+                        c.drawLine(-l / 2, p / 2, l / 2, -p / 2, trait(pal.gris, fin * 0.8f))
+                    }
+                }
             }
             TypeElement.REFLECTEUR -> {
                 val ep = maxOf(5f, 0.05f * k)

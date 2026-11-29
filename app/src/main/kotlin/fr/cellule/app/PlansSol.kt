@@ -103,7 +103,11 @@ object PlansSol {
             notes = o.optString("notes", ""),
             faisceaux = o.optBoolean("faisceaux", false),
             details = o.optBoolean("details", false),
-            symbolesEchelle = o.optBoolean("symEchelle", false)
+            symbolesEchelle = o.optBoolean("symEchelle", false),
+            calquesMasques = o.optString("masques", ""),
+            decorVerrouille = o.optBoolean("verrou", false),
+            lieu = o.optString("lieu", ""),
+            chefOperateur = o.optString("chefOp", "")
         )
     }
 
@@ -138,7 +142,8 @@ object PlansSol {
             lampe = o.optString("lampe", ""),
             gelatine = o.optString("gelatine", ""),
             notes = o.optString("notes", ""),
-            numero = if (o.has("num")) o.optInt("num", 0).takeIf { it > 0 } else null
+            numero = if (o.has("num")) o.optInt("num", 0).takeIf { it > 0 } else null,
+            objet = o.optString("objet", "")
         )
     }
 
@@ -163,6 +168,7 @@ object PlansSol {
         if (e.lampe.isNotBlank()) o.put("lampe", e.lampe)
         if (e.gelatine.isNotBlank()) o.put("gelatine", e.gelatine)
         e.numero?.let { o.put("num", it) }
+        if (e.objet.isNotBlank()) o.put("objet", e.objet)
         return o
     }
 
@@ -181,6 +187,10 @@ object PlansSol {
         if (p.faisceaux) o.put("faisceaux", true)
         if (p.details) o.put("details", true)
         if (p.symbolesEchelle) o.put("symEchelle", true)
+        if (p.calquesMasques.isNotBlank()) o.put("masques", p.calquesMasques)
+        if (p.decorVerrouille) o.put("verrou", true)
+        if (p.lieu.isNotBlank()) o.put("lieu", p.lieu)
+        if (p.chefOperateur.isNotBlank()) o.put("chefOp", p.chefOperateur)
         return o
     }
 

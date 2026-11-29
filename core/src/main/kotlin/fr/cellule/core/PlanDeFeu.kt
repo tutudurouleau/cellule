@@ -22,7 +22,82 @@ data class LignePatch(
 /** Le résultat d'une aimantation : la position retenue, et les lignes guides à tracer (x ou y, en mètres). */
 data class Alignement(val x: Double, val y: Double, val guideX: Double? = null, val guideY: Double? = null)
 
+/** Les calques du plan : on les cache un par un, et le décor se verrouille. */
+enum class Calque(val libelle: String) {
+    DECOR("Décor"), LUMIERE("Lumière"), CAMERA("Caméra et jeu"), MACHINERIE("Machinerie"), ANNOTATIONS("Annotations")
+}
+
+/** Les sous-types qu'on pose depuis la palette : machinerie, décor, énergie. Tailles de départ, modifiables. */
+enum class ObjetSol(val libelle: String, val type: TypeElement, val largeur: Double, val profondeur: Double, val location: String? = null) {
+    CSTAND("C-stand", TypeElement.MACHINERIE, 0.9, 0.9, "C-stand"),
+    PIED_LOURD("Pied lourd", TypeElement.MACHINERIE, 1.2, 1.2, "Pied lourd (wind-up, U126)"),
+    CADRE_6("Cadre 6×6", TypeElement.MACHINERIE, 1.83, 0.1, "Cadre butterfly 6×6 sur pieds"),
+    CADRE_12("Cadre 12×12", TypeElement.MACHINERIE, 3.66, 0.1, "Cadre butterfly 12×12 sur pieds"),
+    FLOPPY("Floppy", TypeElement.MACHINERIE, 1.2, 0.06, "Floppy"),
+    BORNIOL("Borniol", TypeElement.MACHINERIE, 3.0, 0.06, "Borniol / mur noir"),
+    PRATICABLE("Praticable", TypeElement.MACHINERIE, 2.0, 1.0, "Praticable"),
+    ECHAFAUDAGE("Échafaudage", TypeElement.MACHINERIE, 2.0, 1.0, "Échafaudage"),
+    DOLLY("Dolly", TypeElement.MACHINERIE, 1.2, 0.8, "Dolly"),
+    GRUE("Grue / jib", TypeElement.MACHINERIE, 3.0, 0.5, "Grue ou jib"),
+    GROUPE("Groupe", TypeElement.ENERGIE, 1.2, 0.7),
+    ARMOIRE("Armoire", TypeElement.ENERGIE, 0.6, 0.4),
+    TABLE("Table", TypeElement.MEUBLE, 1.4, 0.8),
+    CHAISE("Chaise", TypeElement.MEUBLE, 0.45, 0.45),
+    LIT("Lit", TypeElement.MEUBLE, 1.4, 1.9),
+    CANAPE("Canapé", TypeElement.MEUBLE, 1.9, 0.9),
+    VOITURE("Voiture", TypeElement.MEUBLE, 1.8, 4.3),
+    ESCALIER("Escalier", TypeElement.MEUBLE, 1.0, 2.5),
+    ARBRE("Arbre", TypeElement.MEUBLE, 2.0, 2.0);
+
+    companion object {
+        fun de(nom: String): ObjetSol? = entries.firstOrNull { it.name == nom }
+    }
+}
+
 object PlanDeFeu {
+    fun calque(t: TypeElement): Calque = when (t) {
+        TypeElement.MUR, TypeElement.FENETRE, TypeElement.PORTE, TypeElement.MEUBLE -> Calque.DECOR
+        TypeElement.PROJECTEUR, TypeElement.REFLECTEUR, TypeElement.DIFFUSION, TypeElement.DRAPEAU, TypeElement.ENERGIE -> Calque.LUMIERE
+        TypeElement.CAMERA, TypeElement.COMEDIEN -> Calque.CAMERA
+        TypeElement.RAIL, TypeElement.MACHINERIE -> Calque.MACHINERIE
+        TypeElement.REPERE -> Calque.ANNOTATIONS
+    }
+
+    fun masques(plan: PlanSol): Set<Calque> =
+        plan.calquesMasques.split(",").mapNotNull { n -> Calque.entries.firstOrNull { it.name == n.trim() } }.toSet()
+
+    /** Cache ou montre un calque. */
+    fun montrer(plan: PlanSol, calque: Calque, visible: Boolean): PlanSol {
+        val m = if (visible) masques(plan) - calque else masques(plan) + calque
+        return plan.copy(calquesMasques = Calque.entries.filter { it in m }.joinToString(",") { it.name })
+    }
+
+    /** Les éléments des calques visibles. */
+    fun visibles(plan: PlanSol): List<ElementSol> {
+        val m = masques(plan)
+        return if (m.isEmpty()) plan.elements else plan.elements.filter { calque(it.type) !in m }
+    }
+
+    /** Ceux qu'on peut attraper : visibles, et hors du décor s'il est verrouillé. */
+    fun saisissables(plan: PlanSol): List<ElementSol> =
+        visibles(plan).filter { !plan.decorVerrouille || calque(it.type) != Calque.DECOR }
+
+    /**
+     * Une porte ou une fenêtre posée en ([x], [y]) s'accroche au mur le plus proche, à [tolerance] mètres :
+     * rend sa place sur l'axe du mur (sans dépasser ses bouts) et la rotation du mur, ou null.
+     */
+    fun accrocher(x: Double, y: Double, murs: List<ElementSol>, tolerance: Double): Triple<Double, Double, Double>? =
+        murs.filter { it.type == TypeElement.MUR }.mapNotNull { m ->
+            val r = Math.toRadians(m.rotation)
+            val ux = Math.cos(r)
+            val uy = Math.sin(r)
+            val le = ((x - m.x) * ux + (y - m.y) * uy).coerceIn(-m.largeur / 2, m.largeur / 2)
+            val px = m.x + ux * le
+            val py = m.y + uy * le
+            val d = Math.hypot(x - px, y - py)
+            if (d <= tolerance) d to Triple(px, py, m.rotation) else null
+        }.minByOrNull { it.first }?.second
+
     /** L'éclairement où l'on arrête de dessiner un faisceau. */
     const val LUX_LIMITE = 100.0
     const val PORTEE_DEFAUT = 6.0
