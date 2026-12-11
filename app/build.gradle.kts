@@ -43,7 +43,7 @@ android {
         versionCode = numeroDeCompilation
         /* La V2 : la refonte complète. Le numéro de compilation suit entre
            parenthèses, pour savoir quel APK est installé. */
-        versionName = "5.7.1 ($numeroDeCompilation)"
+        versionName = "5.7.2 ($numeroDeCompilation)"
     }
 
     buildTypes {

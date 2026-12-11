@@ -738,6 +738,11 @@ fun EcranMesurer(
 
                         if (avecCamera) {
                             Separateur()
+                            Etiquette("Caméra du téléphone")
+                            Spacer(Modifier.height(6.dp))
+                            ChoixModules(moteur)
+                            DiagnosticCameras(moteur)
+                            Separateur()
                             Etiquette("Pellicule")
                             Spacer(Modifier.height(8.dp))
                             LigneBoutons {

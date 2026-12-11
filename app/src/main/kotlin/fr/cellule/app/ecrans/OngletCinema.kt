@@ -357,28 +357,8 @@ fun ReglagesViseurCinema(
 ) {
     Etiquette("Caméra du téléphone")
     Spacer(Modifier.height(6.dp))
-    val cameras = moteur.cameras
-    if (cameras.size > 1) {
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            cameras.forEach { c ->
-                Pastille(c.libelle, accent = c.id == moteur.cameraActive) { moteur.choisirCamera(c.id) }
-            }
-        }
-        Text(
-            "Focales équivalentes 24×36 de chaque module (sur la diagonale, comme les fiches techniques), d'après ce que le téléphone déclare. En mode recadré, Cellule zoome d'elle-même : choisis le module dont la focale est juste en dessous de celle que tu simules.",
-            style = Detail,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 6.dp)
-        )
-    } else {
-        Text(
-            "Ce téléphone ne montre qu'une caméra arrière aux applications" +
-                (cameras.firstOrNull()?.equivalent?.let { " (équivalent ${Math.round(it)} mm)" } ?: "") +
-                ". Ses autres modules, s'il en a, restent réservés à son appli photo : Cellule ne peut pas les ouvrir.",
-            style = Detail,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
+    ChoixModules(moteur)
+    DiagnosticCameras(moteur)
     Text(
         (moteur.imagesParSeconde?.let { "Aperçu à $it images par seconde" } ?: "Aperçu à la cadence du téléphone") +
             " : la cadence de tournage choisie ne sert qu'aux calculs d'exposition, pour que l'image reste fluide quand tu bouges.",
@@ -394,9 +374,6 @@ fun ReglagesViseurCinema(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp)
         )
-    }
-    if (moteur.avisCamera.isNotBlank()) {
-        Text(moteur.avisCamera, style = Detail, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 6.dp))
     }
 
     Separateur()

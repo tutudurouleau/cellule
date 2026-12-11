@@ -436,6 +436,10 @@ fun EcranFocales(enTete: (@Composable () -> Unit)? = null) {
             )
             Spacer(Modifier.height(4.dp))
 
+            if (moteur.cameras.size > 1 || moteur.avisCamera.isNotBlank()) {
+                ChoixModules(moteur, avecExplication = false)
+                Spacer(Modifier.height(Interligne))
+            }
             Deroulant(
                 "Cadre",
                 OPTIONS_RATIO,
@@ -559,6 +563,7 @@ fun EcranFocales(enTete: (@Composable () -> Unit)? = null) {
                             equivalence.equivalentDiagonal.roundToInt().toString() + " mm" else "—",
                         "calculée sur la diagonale, comme sur les fiches techniques ; le grand chiffre, lui, cadre le même grand côté qu'un 24×36"
                     )
+                    DiagnosticCameras(moteur)
                     Separateur()
                     Etiquette("Comparer avec ton appareil")
                     Spacer(Modifier.height(8.dp))

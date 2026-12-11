@@ -5,6 +5,7 @@ import android.content.Context
 import android.hardware.camera2.CameraCaptureSession
 import android.graphics.Bitmap
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
@@ -46,6 +47,8 @@ import fr.cellule.core.ChampTelephone
 import fr.cellule.core.DecodeurLuma
 import fr.cellule.core.Equivalence
 import fr.cellule.core.ExpositionCamera
+import fr.cellule.core.ModuleCamera
+import fr.cellule.core.ModulesCamera
 import fr.cellule.core.Focales
 import fr.cellule.core.OutilsImage
 import fr.cellule.core.Reperes
@@ -84,19 +87,11 @@ data class Diagnostic(
     val echantillons: Int
 )
 
-/**
- * Une caméra arrière du téléphone, telle que le système l'expose à l'appli.
- * [equivalent] est sa focale ramenée au 24×36 (diagonale), quand le téléphone
- * publie la taille de son capteur.
- */
-data class CameraTelephone(
-    val id: String,
-    val focaleMm: Double,
-    val equivalent: Double?
-) {
-    val libelle: String
-        get() = if (equivalent != null) "${Math.round(equivalent)} mm" else "caméra $id"
-}
+/** Une caméra arrière du téléphone, telle que le système l'expose à l'appli (voir [ModuleCamera]). */
+typealias CameraTelephone = ModuleCamera
+
+/** Une ligne du diagnostic des caméras : ce que le système montre, et ce qu'on peut en faire. */
+data class LigneCamera(val titre: String, val detail: String, val utilisable: Boolean)
 
 /** Les outils d'analyse d'image : chacun ne tourne que si on l'a allumé. */
 enum class OutilImage(val libelle: String) {
@@ -232,6 +227,12 @@ class MoteurCamera(private val contexte: Context) {
     private var zoneActive: Rect? = null
 
     fun reglerZoom(ratio: Float) {
+        /* Un objectif imposé seul n'a pas de zoom : celui de la caméra logique
+           ne s'appliquerait pas à son image, et le champ calculé mentirait. */
+        if (physiqueActive != null) {
+            zoomDemande = 1f
+            return
+        }
         val borne = ratio.coerceIn(zoomMinimal, zoomMaximal)
         zoomDemande = borne
         try {
@@ -319,12 +320,35 @@ class MoteurCamera(private val contexte: Context) {
     private var dernierProprietaire: LifecycleOwner? = null
     private var derniereVue: PreviewView? = null
 
-    /** Passe sur une autre caméra du téléphone (ultra grand-angle, téléobjectif…). */
-    fun choisirCamera(id: String) {
-        if (id == cameraActive) return
-        cameraChoisie = id
+    /** L'objectif imposé dans une caméra logique, quand on en a choisi un. */
+    @Volatile
+    private var physiqueActive: String? = null
+
+    /** Un objectif seul qui ne tient pas trois flux : on retente sans la photo pleine définition. */
+    private var physiqueSansCapture = false
+
+    /** Passe sur un autre module du téléphone (ultra grand-angle, téléobjectif…), par sa [ModuleCamera.cle]. */
+    fun choisirCamera(cle: String) {
+        if (cle == cameraActive) return
+        cameraChoisie = cle
+        physiqueSansCapture = false
         avisCamera = ""
         relancer()
+    }
+
+    private val gestionnaireCameras: CameraManager?
+        get() = contexte.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+
+    /** L'image d'un objectif imposé : ses métadonnées à lui, quand le téléphone les donne. */
+    @Suppress("DEPRECATION")
+    private fun resultatPhysique(result: TotalCaptureResult): CaptureResult? {
+        val p = physiqueActive ?: return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+        return try {
+            result.physicalCameraResults[p]
+        } catch (e: Exception) {
+            null
+        }
     }
 
     private fun relancer() {
@@ -469,25 +493,31 @@ class MoteurCamera(private val contexte: Context) {
                     .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
                     .build()
 
+                if (cameras.isEmpty()) cameras = recenser(provider)
+                val module = cameras.firstOrNull { it.cle == cameraChoisie }
+                val physique = module?.physique?.takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.P }
+                physiqueActive = physique
+
                 val constructeurApercu = Preview.Builder().setResolutionSelector(selecteur)
                 Camera2Interop.Extender(constructeurApercu).setSessionCaptureCallback(rappelCapture)
+                if (physique != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) Camera2Interop.Extender(constructeurApercu).setPhysicalCameraId(physique)
                 val apercu = constructeurApercu.build()
                 apercu.setSurfaceProvider(vue.surfaceProvider)
                 rotationVoulue?.let { apercu.targetRotation = it }
                 apercuCourant = apercu
 
-                val analyse = ImageAnalysis.Builder()
+                val constructeurAnalyse = ImageAnalysis.Builder()
                     .setResolutionSelector(selecteur)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-                    .build()
+                if (physique != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) Camera2Interop.Extender(constructeurAnalyse).setPhysicalCameraId(physique)
+                val analyse = constructeurAnalyse.build()
                 analyse.setAnalyzer(executeurLocal) { image -> analyser(image) }
                 rotationVoulue?.let { analyse.targetRotation = it }
                 analyseCourante = analyse
 
-                if (cameras.isEmpty()) cameras = recenser(provider)
-                val voulue = cameraChoisie
-                val choix = if (voulue != null && cameras.any { it.id == voulue }) {
+                val voulue = module?.id
+                val choix = if (voulue != null) {
                     CameraSelector.Builder()
                         .addCameraFilter { infos ->
                             infos.filter { info ->
@@ -504,13 +534,17 @@ class MoteurCamera(private val contexte: Context) {
                 /* La photo pleine définition du plan. Certains téléphones
                    anciens ne tiennent pas trois flux à la fois : on garde alors
                    la mesure, et la capture dira qu'elle n'est pas possible. */
-                val capture = ImageCapture.Builder()
+                val constructeurCapture = ImageCapture.Builder()
                     .setResolutionSelector(selecteur)
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-                    .build()
+                if (physique != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) Camera2Interop.Extender(constructeurCapture).setPhysicalCameraId(physique)
+                val capture = constructeurCapture.build()
 
                 provider.unbindAll()
-                val cam = try {
+                val cam = if (physique != null && physiqueSansCapture) {
+                    captureImage = null
+                    provider.bindToLifecycle(proprietaire, choix, apercu, analyse)
+                } else try {
                     provider.bindToLifecycle(proprietaire, choix, apercu, analyse, capture)
                         .also { captureImage = capture }
                 } catch (e: IllegalArgumentException) {
@@ -526,11 +560,12 @@ class MoteurCamera(private val contexte: Context) {
                 } catch (e: Exception) {
                     null
                 }
-                cameraActive = try {
+                cameraActive = module?.cle ?: try {
                     Camera2CameraInfo.from(cam.cameraInfo).cameraId
                 } catch (e: Exception) {
                     null
                 }
+                surveillerObjectif(cam, proprietaire, physique)
                 ouvertureParDefaut = ouvertureDeLOptique(cam) ?: 1.8
                 relevePlanFocal(cam)
                 choisirPlageImages(cam)
@@ -540,6 +575,7 @@ class MoteurCamera(private val contexte: Context) {
                     /* Certains modules annoncés refusent de s'ouvrir seuls : on
                        le dit, et on revient à la caméra principale. */
                     cameraChoisie = null
+                    physiqueActive = null
                     avisCamera = "Cette caméra refuse de s'ouvrir seule sur ce téléphone : retour à la principale."
                     demarrer(proprietaire, vue)
                 } else {
@@ -587,7 +623,7 @@ class MoteurCamera(private val contexte: Context) {
 
     /** Libellé de la caméra qui tourne, pour le noter avec le plan. */
     fun libelleCameraActive(): String {
-        val c = cameras.firstOrNull { it.id == cameraActive }
+        val c = cameras.firstOrNull { it.cle == cameraActive }
         val e = champImage
         return listOfNotNull(
             if (e != null) "équivalent 24×36 ${Math.round(e.equivalentGrandCote)} mm (grand côté), " +
@@ -650,31 +686,195 @@ class MoteurCamera(private val contexte: Context) {
     }
 
     /**
-     * Les caméras arrière visibles par l'appli. Beaucoup de téléphones cachent
-     * leurs modules secondaires aux applications tierces : on ne montre que ce
-     * que le système veut bien exposer.
+     * Un objectif imposé peut refuser la configuration après coup (trop de
+     * flux pour lui seul) : la caméra le signale par son état. On retente
+     * sans la photo pleine définition, puis on revient à la principale.
      */
-    private fun recenser(provider: ProcessCameraProvider): List<CameraTelephone> =
-        provider.availableCameraInfos.mapNotNull { info ->
+    private fun surveillerObjectif(cam: Camera, proprietaire: LifecycleOwner, physique: String?) {
+        try {
+            cam.cameraInfo.cameraState.removeObservers(proprietaire)
+            if (physique == null) return
+            /* L'état est collant : le dernier connu revient aussitôt, erreur
+               comprise. Seul un état nouveau compte. */
+            val dejaLa = cam.cameraInfo.cameraState.value
+            cam.cameraInfo.cameraState.observe(proprietaire) { etat ->
+                if (etat === dejaLa || etat.error == null || physiqueActive != physique) return@observe
+                if (!physiqueSansCapture) {
+                    physiqueSansCapture = true
+                    avisCamera = "Cet objectif ne tient pas la photo pleine définition en même temps : la capture de plan est coupée sur lui."
+                } else {
+                    cameraChoisie = null
+                    physiqueSansCapture = false
+                    avisCamera = "Ce téléphone refuse d'ouvrir cet objectif seul : retour à la caméra principale."
+                }
+                relancer()
+            }
+        } catch (e: Exception) {
+            /* Sans surveillance, une erreur restera visible à l'écran. */
+        }
+    }
+
+    /** Un module d'après ses caractéristiques, ou null s'il ne sait pas faire d'image (capteur de profondeur). */
+    private fun module(id: String, physique: String?, car: CameraCharacteristics, logique: Boolean): ModuleCamera? {
+        val capacites = car.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
+        if (capacites.isNotEmpty() &&
+            CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE !in capacites
+        ) return null
+        val focale = car.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+            ?.firstOrNull()?.toDouble()?.takeIf { it > 0.0 } ?: return null
+        val taille = car.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+        val matrice = car.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+        val active = car.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+        val equivalent = if (taille != null && taille.width > 0f && taille.height > 0f) {
+            val l = ChampTelephone.zoneActiveMm(taille.width.toDouble(), matrice?.width ?: 0, active?.width() ?: 0)
+            val h = ChampTelephone.zoneActiveMm(taille.height.toDouble(), matrice?.height ?: 0, active?.height() ?: 0)
+            Focales.equivalence(Cadre(l, h), focale).equivalentDiagonal
+        } else null
+        val fixe = car.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) == 0f
+        val mono = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MONOCHROME in capacites
+        return ModuleCamera(id, physique, focale, equivalent, fixe, mono, logique)
+    }
+
+    private fun estLogique(car: CameraCharacteristics): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            (car.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0))
+                .contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA) &&
+            car.physicalCameraIds.size > 1
+
+    /**
+     * Les modules arrière que l'appli peut ouvrir : les caméras publiques, et
+     * les objectifs regroupés derrière une caméra logique (Android 9 et plus).
+     * Beaucoup de téléphones cachent leurs modules secondaires aux applications
+     * tierces : on ne montre que ce que le système veut bien exposer.
+     */
+    private fun recenser(provider: ProcessCameraProvider): List<CameraTelephone> {
+        val gestionnaire = gestionnaireCameras
+        val trouves = mutableListOf<ModuleCamera>()
+        provider.availableCameraInfos.forEach { info ->
             try {
                 val c2 = Camera2CameraInfo.from(info)
-                val face = c2.getCameraCharacteristic(CameraCharacteristics.LENS_FACING)
-                if (face != CameraMetadata.LENS_FACING_BACK) return@mapNotNull null
-                val focale = c2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
-                    ?.firstOrNull()?.toDouble() ?: return@mapNotNull null
-                val taille = c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
-                val matrice = c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
-                val active = c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
-                val equivalent = if (taille != null && taille.width > 0f && taille.height > 0f && focale > 0.0) {
-                    val l = ChampTelephone.zoneActiveMm(taille.width.toDouble(), matrice?.width ?: 0, active?.width() ?: 0)
-                    val h = ChampTelephone.zoneActiveMm(taille.height.toDouble(), matrice?.height ?: 0, active?.height() ?: 0)
-                    Focales.equivalence(Cadre(l, h), focale).equivalentDiagonal
-                } else null
-                CameraTelephone(c2.cameraId, focale, equivalent)
+                val id = c2.cameraId
+                val car = gestionnaire?.getCameraCharacteristics(id) ?: return@forEach
+                if (car.get(CameraCharacteristics.LENS_FACING) != CameraMetadata.LENS_FACING_BACK) return@forEach
+                val logique = estLogique(car)
+                module(id, null, car, logique)?.let { trouves += it }
+                if (logique && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    car.physicalCameraIds.forEach { p ->
+                        try {
+                            module(id, p, gestionnaire.getCameraCharacteristics(p), false)?.let { trouves += it }
+                        } catch (e: Exception) {
+                            /* Objectif annoncé mais illisible : on le laisse. */
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                /* Une caméra illisible n'empêche pas les autres. */
+            }
+        }
+        return ModulesCamera.ranger(trouves)
+    }
+
+    /**
+     * Tout ce que le système dit de ses caméras, pour comprendre ce qu'on
+     * peut ouvrir. On essaie aussi les numéros qu'il ne liste pas : certains
+     * téléphones y cachent leurs modules secondaires. Appel lent (plusieurs
+     * dizaines de questions au système) : hors du fil principal.
+     */
+    fun diagnosticCameras(): List<LigneCamera> {
+        val gestionnaire = gestionnaireCameras ?: return listOf(LigneCamera("Caméras", "Service caméra indisponible.", false))
+        val lignes = mutableListOf<LigneCamera>()
+        val connus = mutableSetOf<String>()
+        val listees = try {
+            gestionnaire.cameraIdList.toList()
+        } catch (e: Exception) {
+            emptyList()
+        }
+        val ouvrables = cameras.map { it.cle }.toSet()
+        listees.forEach { id ->
+            connus += id
+            val car = try {
+                gestionnaire.getCameraCharacteristics(id)
             } catch (e: Exception) {
                 null
+            } ?: return@forEach
+            val logique = estLogique(car)
+            val physiques = if (logique && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) car.physicalCameraIds.toList() else emptyList()
+            val zoom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                car.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.let {
+                    "zoom ×" + nombre(it.lower.toDouble(), 1) + " à ×" + nombre(it.upper.toDouble(), 1)
+                }
+            } else null
+            lignes += LigneCamera(
+                "Caméra $id · ${face(car)}" + if (logique) " · logique" else "",
+                listOfNotNull(
+                    resume(car),
+                    zoom,
+                    if (physiques.isNotEmpty()) "regroupe les objectifs " + physiques.joinToString(", ") else null
+                ).joinToString(" · "),
+                id in ouvrables
+            )
+            physiques.forEach { p ->
+                connus += p
+                val cp = try {
+                    gestionnaire.getCameraCharacteristics(p)
+                } catch (e: Exception) {
+                    null
+                }
+                lignes += LigneCamera(
+                    "  Objectif $p, dans la caméra $id",
+                    cp?.let { resume(it) } ?: "illisible",
+                    ouvrables.contains("$id/$p")
+                )
             }
-        }.sortedBy { it.equivalent ?: it.focaleMm }
+        }
+        val essais = (0..20).map { it.toString() } + (60..63).map { it.toString() } + (100..103).map { it.toString() }
+        val caches = mutableListOf<String>()
+        essais.filter { it !in connus }.forEach { id ->
+            val car = try {
+                gestionnaire.getCameraCharacteristics(id)
+            } catch (e: Exception) {
+                null
+            } ?: return@forEach
+            caches += id
+            lignes += LigneCamera("Caméra $id · ${face(car)} · non listée", resume(car), false)
+        }
+        lignes += LigneCamera(
+            "Numéros essayés hors de la liste",
+            "${essais.count { it !in connus }} essayés : " +
+                if (caches.isEmpty()) "le système n'en montre aucun." else "il répond pour " + caches.joinToString(", ") + ".",
+            false
+        )
+        return lignes
+    }
+
+    private fun face(car: CameraCharacteristics): String = when (car.get(CameraCharacteristics.LENS_FACING)) {
+        CameraMetadata.LENS_FACING_BACK -> "arrière"
+        CameraMetadata.LENS_FACING_FRONT -> "avant"
+        else -> "externe"
+    }
+
+    private fun nombre(x: Double, decimales: Int): String = String.format(Locale.FRANCE, "%.${decimales}f", x)
+
+    private fun resume(car: CameraCharacteristics): String {
+        val capacites = car.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
+        val image = capacites.isEmpty() || CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE in capacites
+        val focales = car.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+        val taille = car.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+        val matrice = car.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+        val eq = module("?", null, car, false)?.equivalent
+        return listOfNotNull(
+            focales?.takeIf { it.isNotEmpty() }?.joinToString(" / ", prefix = "focale ", postfix = " mm") { nombre(it.toDouble(), 2) },
+            eq?.let { "≈ ${Math.round(it)} mm éq. (diagonale)" },
+            taille?.let { "capteur " + nombre(it.width.toDouble(), 2) + " × " + nombre(it.height.toDouble(), 2) + " mm" },
+            matrice?.let { nombre(it.width.toDouble() * it.height / 1e6, 0) + " Mpx" },
+            if (car.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) == 0f) "mise au point fixe" else null,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MONOCHROME in capacites
+            ) "noir et blanc" else null,
+            if (!image) "ne fait pas d'image (profondeur)" else null
+        ).joinToString(" · ")
+    }
 
     /** Taille physique du capteur et débattement de zoom : invariants de l'appareil. */
     private fun relevePlanFocal(cam: Camera) {
@@ -688,9 +888,13 @@ class MoteurCamera(private val contexte: Context) {
         etalonnageCourant = lu
         try {
             val info = Camera2CameraInfo.from(cam.cameraInfo)
-            val physique = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
-            val matrice = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
-            val active = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+            /* Objectif imposé : ce sont ses caractéristiques à lui qui font le champ. */
+            val carObjectif = physiqueActive?.let { gestionnaireCameras?.getCameraCharacteristics(it) }
+            fun <T> lire(cle: CameraCharacteristics.Key<T>): T? =
+                if (carObjectif != null) carObjectif.get(cle) else info.getCameraCharacteristic(cle)
+            val physique = lire(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+            val matrice = lire(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+            val active = lire(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
             zoneActive = active
             focaleAuZoomUn = null
             capteurLargeurMm = 0.0
@@ -702,18 +906,27 @@ class MoteurCamera(private val contexte: Context) {
                 capteurHauteurMm = ChampTelephone.zoneActiveMm(physique.height.toDouble(), matrice?.height ?: 0, active?.height() ?: 0)
                 capteurActif = capteurLargeurMm to capteurHauteurMm
             }
-            focalesDeclarees = info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+            focalesDeclarees = lire(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
                 ?.map { it.toDouble() }?.filter { it > 0.0 } ?: emptyList()
             focaleDeclaree = focalesDeclarees.singleOrNull()
             focaleUsine = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && physique != null && matrice != null) {
-                info.getCameraCharacteristic(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION)
+                lire(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION)
                     ?.firstOrNull()?.toDouble()
                     ?.let { ChampTelephone.focaleEtalonneeMm(it, physique.width.toDouble(), matrice.width) }
             } else null
         } catch (e: Exception) {
             /* Sans ces caractéristiques, l'onglet des focales le dira. */
         }
-        try {
+        if (physiqueActive != null) {
+            zoomMinimal = 1f
+            zoomMaximal = 1f
+            zoomDemande = 1f
+            try {
+                cam.cameraControl.setZoomRatio(1f)
+            } catch (e: Exception) {
+                /* Le zoom de la caméra logique ne touche de toute façon pas l'objectif imposé. */
+            }
+        } else try {
             cam.cameraInfo.zoomState.value?.let {
                 zoomMinimal = it.minZoomRatio
                 zoomMaximal = it.maxZoomRatio
@@ -726,8 +939,9 @@ class MoteurCamera(private val contexte: Context) {
     }
 
     private fun ouvertureDeLOptique(cam: Camera): Double? = try {
-        Camera2CameraInfo.from(cam.cameraInfo)
-            .getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)
+        val p = physiqueActive
+        (if (p != null) gestionnaireCameras?.getCameraCharacteristics(p)?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)
+        else Camera2CameraInfo.from(cam.cameraInfo).getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES))
             ?.firstOrNull()?.toDouble()
     } catch (e: Exception) {
         null
@@ -768,9 +982,14 @@ class MoteurCamera(private val contexte: Context) {
                 zoomApplique = champ.zoom
                 focaleDeclaree = champ.focale
             }
-            val temps = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: return
-            val sensibilite = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: return
-            val ouverture = result.get(CaptureResult.LENS_APERTURE)?.toDouble() ?: ouvertureParDefaut
+            /* Objectif imposé : son exposition à lui, quand le téléphone la détaille. */
+            val objectif = resultatPhysique(result)
+            val temps = objectif?.get(CaptureResult.SENSOR_EXPOSURE_TIME)
+                ?: result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: return
+            val sensibilite = objectif?.get(CaptureResult.SENSOR_SENSITIVITY)
+                ?: result.get(CaptureResult.SENSOR_SENSITIVITY) ?: return
+            val ouverture = (objectif?.get(CaptureResult.LENS_APERTURE) ?: result.get(CaptureResult.LENS_APERTURE))
+                ?.toDouble() ?: ouvertureParDefaut
 
             /* Certains appareils appliquent un gain numérique supplémentaire
                après dématriçage : il compte comme de la sensibilité. */
@@ -806,13 +1025,18 @@ class MoteurCamera(private val contexte: Context) {
      */
     private fun calculeChamp(result: TotalCaptureResult): LectureChamp? {
         if (capteurLargeurMm <= 0.0 || capteurHauteurMm <= 0.0) return null
-        val lue = result.get(CaptureResult.LENS_FOCAL_LENGTH)?.toDouble()?.takeIf { it > 0.0 }
-        val rapportZoom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+        /* Objectif imposé : sa propre image, son propre recadrage, pas de zoom. */
+        val imposee = physiqueActive != null
+        val source: CaptureResult = resultatPhysique(result) ?: result
+        val lue = if (imposee && source === result) null
+        else source.get(CaptureResult.LENS_FOCAL_LENGTH)?.toDouble()?.takeIf { it > 0.0 }
+        val rapportZoom = if (!imposee && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
             result.get(CaptureResult.CONTROL_ZOOM_RATIO)?.toDouble() else null
         if (lue != null && (rapportZoom == null || Math.abs(rapportZoom - 1.0) < 0.005)) focaleAuZoomUn = lue
-        val focale = focaleAuZoomUn ?: focalesDeclarees.singleOrNull() ?: lue ?: return null
+        val focale = focaleAuZoomUn ?: focalesDeclarees.firstOrNull()?.takeIf { imposee || focalesDeclarees.size == 1 }
+            ?: lue ?: return null
         val active = zoneActive
-        val recadrage = result.get(CaptureResult.SCALER_CROP_REGION)
+        val recadrage = if (imposee && source === result) null else source.get(CaptureResult.SCALER_CROP_REGION)
         val fl = if (recadrage != null && active != null && active.width() > 0)
             recadrage.width().toDouble() / active.width() else 1.0
         val fh = if (recadrage != null && active != null && active.height() > 0)

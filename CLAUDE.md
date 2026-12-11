@@ -3,7 +3,13 @@
 Appli Android de photo et de cinéma pour un étudiant en cinéma (prépa Louis-Lumière),
 qui teste sur son téléphone.
 
-- **Où on en est** : **v5.7.1** : cadrage et focales fiabilisés (`ChampTelephone` dans
+- **Où on en est** : **v5.7.2** : modules photo du téléphone — `core/ModulesCamera.kt`
+  (`ModuleCamera`, `ranger`, testé) ; « Auto » = caméra logique avec zoom, objectifs
+  physiques imposés par `Camera2Interop.Extender.setPhysicalCameraId` (pas de zoom, champ
+  et exposition lus sur l'objectif), repli sans capture puis vers la principale si refus ;
+  `ChoixModules` + `DiagnosticCameras` (ecrans/ModulesTelephone.kt : liste système, objectifs,
+  numéros non listés 0-20, 60-63, 100-103). En attente : diagnostic de l'utilisateur
+  (Xiaomi). Avant, **v5.7.1** : cadrage et focales fiabilisés (`ChampTelephone` dans
   `core/Focales.kt`, testé) — le zoom se lit dans CONTROL_ZOOM_RATIO (Android 11+, le
   recadrage reste plein), focale prise au zoom 1, zone active du capteur et non matrice
   entière, ratio choisi découpé dans le sens de l'écran, orientation suivie
