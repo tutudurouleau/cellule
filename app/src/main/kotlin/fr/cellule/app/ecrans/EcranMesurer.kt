@@ -308,15 +308,18 @@ fun EcranMesurer(
             if (moteur.zoomDemande != 1f) moteur.reglerZoom(1f.coerceIn(moteur.zoomMinimal, moteur.zoomMaximal))
             return@LaunchedEffect
         }
-        /* Deux ou trois retouches : le champ mesuré suit le zoom avec un temps de retard. */
+        /* Le champ et le zoom appliqué viennent de la même image : leur
+           rapport donne directement le bon zoom, sans s'empiler d'une
+           retouche à l'autre. On revérifie quand même : le premier zoom
+           peut tomber pendant un changement de module. */
         repeat(4) {
             delay(450)
             val champ = moteur.champPhoto(cap.tenue.couche) ?: return@repeat
             val (l, h) = Cadreur.fractions(champ, cadreTravail) ?: return@repeat
             val m = maxOf(l, h)
             if (m <= 0.0) return@repeat
-            val vise = (moteur.zoomDemande / m).toFloat().coerceIn(moteur.zoomMinimal, moteur.zoomMaximal)
-            if (kotlin.math.abs(vise - moteur.zoomDemande) > 0.02f) moteur.reglerZoom(vise)
+            val vise = (moteur.zoomApplique / m).toFloat().coerceIn(moteur.zoomMinimal, moteur.zoomMaximal)
+            if (kotlin.math.abs(vise - moteur.zoomApplique.toFloat()) > 0.01f) moteur.reglerZoom(vise)
         }
     }
 

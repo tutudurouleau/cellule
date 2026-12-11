@@ -48,6 +48,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -63,6 +65,7 @@ import fr.cellule.app.mesure.MoteurCamera
 import fr.cellule.core.Cadrage
 import fr.cellule.core.FOCALES_CLASSIQUES
 import fr.cellule.core.FocaleClassique
+import fr.cellule.core.Focales
 import fr.cellule.core.GuideCadrage
 import fr.cellule.core.RATIOS_CINE
 import fr.cellule.core.RATIOS_PHOTO
@@ -138,14 +141,18 @@ fun EcranFocales(enTete: (@Composable () -> Unit)? = null) {
     var optionRatio by remember { mutableStateOf(OPTIONS_RATIO.first()) }
 
     val equivalence = moteur.equivalence
-    val focaleActuelle = equivalence?.equivalentHorizontal
+    /* Le grand côté de l'image comparé aux 36 mm du 24×36 : c'est ce qu'on
+       retrouve dans un appareil plein format tenu dans le même sens. */
+    val focaleActuelle = equivalence?.equivalentGrandCote
     val enExercice = exercice != Exercice.LIBRE
     /* Pendant l'exercice le chiffre se tait : sinon il n'y a rien à apprendre. */
     val chiffreVisible = !enExercice || revele
 
     /* Ce que le zoom de cet appareil permet réellement d'atteindre. */
-    val auZoomUn = if (focaleActuelle != null && moteur.zoomDemande > 0)
-        focaleActuelle / moteur.zoomDemande else null
+    /* Le zoom appliqué et le champ viennent de la même image : leur rapport
+       est la focale du zoom 1, sans retard ni dérive. */
+    val auZoomUn = if (focaleActuelle != null && moteur.zoomApplique > 0)
+        focaleActuelle / moteur.zoomApplique else null
     val atteignables = remember(auZoomUn, moteur.zoomMinimal, moteur.zoomMaximal) {
         if (auZoomUn == null) FOCALES_CLASSIQUES
         else FOCALES_CLASSIQUES.filter {
@@ -155,10 +162,8 @@ fun EcranFocales(enTete: (@Composable () -> Unit)? = null) {
     }
 
     fun viser(mm: Double) {
-        val actuelle = focaleActuelle ?: return
-        moteur.reglerZoom(
-            Cadrage.zoomPour(mm, actuelle, moteur.zoomDemande.toDouble()).toFloat()
-        )
+        val base = auZoomUn ?: return
+        moteur.reglerZoom(Cadrage.zoomPour(mm, base, 1.0).toFloat())
     }
 
     fun nouvelleConsigne() {
@@ -286,6 +291,20 @@ fun EcranFocales(enTete: (@Composable () -> Unit)? = null) {
                         /* Les quatre focales suivantes, emboîtées à l'intérieur
                            du cadre choisi : c'est cette image qu'on veut garder
                            en tête, pas le nombre. */
+                        /* Chaque rectangle est le cadre exact d'un appareil
+                           24×36 à cette focale, tenu dans le même sens que le
+                           téléphone : même grand côté, et le petit côté du 3:2.
+                           Avec un ratio choisi, il prend ce ratio. */
+                        val longEnLargeur = cadreL >= cadreH
+                        val grandCote = maxOf(cadreL, cadreH)
+                        val proportion = if (ratioSortie != null) grandCote / minOf(cadreL, cadreH)
+                        else (Focales.LARGEUR_REFERENCE / Focales.HAUTEUR_REFERENCE).toFloat()
+                        val pinceau = android.graphics.Paint().apply {
+                            isAntiAlias = true
+                            textSize = 12.dp.toPx()
+                            color = teinte.toArgb()
+                            setShadowLayer(4f, 0f, 0f, android.graphics.Color.BLACK)
+                        }
                         FOCALES_CLASSIQUES
                             .mapNotNull { f ->
                                 Cadrage.fractionDuCadre(focaleActuelle, f.mm.toDouble())
@@ -293,17 +312,24 @@ fun EcranFocales(enTete: (@Composable () -> Unit)? = null) {
                             }
                             .filter { it.second < 0.94 }
                             .take(4)
-                            .forEach { (_, fraction) ->
-                                /* cadreL/cadreH sont des Float, fraction un Double :
+                            .forEach { (f, fraction) ->
+                                /* grandCote est un Float, fraction un Double :
                                    sans conversion explicite le produit est un Double,
                                    qu'Offset et Size refusent. */
-                                val l = (cadreL * fraction).toFloat()
-                                val h = (cadreH * fraction).toFloat()
+                                val lg = (grandCote * fraction).toFloat()
+                                val ct = lg / proportion
+                                val l = (if (longEnLargeur) lg else ct).coerceAtMost(cadreL)
+                                val h = (if (longEnLargeur) ct else lg).coerceAtMost(cadreH)
+                                val gauche = cadreX + (cadreL - l) / 2
+                                val haut = cadreY + (cadreH - h) / 2
                                 drawRect(
                                     color = teinte.copy(alpha = 0.75f),
-                                    topLeft = Offset(cadreX + (cadreL - l) / 2, cadreY + (cadreH - h) / 2),
+                                    topLeft = Offset(gauche, haut),
                                     size = Size(l, h),
                                     style = Stroke(width = 2f)
+                                )
+                                drawContext.canvas.nativeCanvas.drawText(
+                                    "${f.mm}", gauche + 6f, haut + pinceau.textSize + 2f, pinceau
                                 )
                             }
                     }
@@ -394,7 +420,7 @@ fun EcranFocales(enTete: (@Composable () -> Unit)? = null) {
                     )
                     Text(
                         if (chiffreVisible && equivalence != null)
-                            "×" + fmt(moteur.zoomDemande.toDouble(), 1) + " de zoom"
+                            "×" + fmt(moteur.zoomApplique, 2) + " de zoom"
                         else " ",
                         style = Detail,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -510,23 +536,70 @@ fun EcranFocales(enTete: (@Composable () -> Unit)? = null) {
                     Separateur()
                     Ligne(
                         "Angle de champ",
-                        if (chiffreVisible && equivalence != null) fmtDegres(equivalence.angleHorizontal) else "—",
+                        if (chiffreVisible && equivalence != null) fmtDegres(equivalence.angleGrandCote) else "—",
                         if (chiffreVisible && equivalence != null)
-                            "vertical ${fmtDegres(equivalence.angleVertical)} · diagonal ${fmtDegres(equivalence.angleDiagonal)}"
+                            "grand côté · petit côté ${fmtDegres(equivalence.anglePetitCote)} · diagonale ${fmtDegres(equivalence.angleDiagonal)}"
                         else " "
                     )
                     Ligne(
                         "Optique réelle",
-                        if (equivalence != null) fmt(equivalence.focaleReelleMm, 1) + " mm" else "—",
+                        moteur.focaleDeclaree?.let { fmt(it, 2) + " mm" } ?: "—",
                         if (chiffreVisible && equivalence != null)
-                            "facteur de conversion ×" + fmt(equivalence.facteurDeConversion, 1) else " "
+                            "déclarée par le téléphone · zoom ×" + fmt(moteur.zoomApplique, 2) +
+                                " · facteur ×" + fmt(equivalence.facteurDeConversion, 2) else " "
+                    )
+                    Ligne(
+                        "Capteur lu",
+                        moteur.capteurActif?.let { (l, h) -> fmt(l, 2) + " × " + fmt(h, 2) + " mm" } ?: "—",
+                        "zone active, sans les bordures de la matrice"
                     )
                     Ligne(
                         "Convention des fabricants",
                         if (chiffreVisible && equivalence != null)
                             equivalence.equivalentDiagonal.roundToInt().toString() + " mm" else "—",
-                        "calculée sur la diagonale ; le grand chiffre, lui, cadre la même largeur"
+                        "calculée sur la diagonale, comme sur les fiches techniques ; le grand chiffre, lui, cadre le même grand côté qu'un 24×36"
                     )
+                    Separateur()
+                    Etiquette("Comparer avec ton appareil")
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Sans ratio choisi, chaque rectangle est le cadre exact d'un boîtier plein format (24×36, en 3:2) à cette focale. " +
+                            "Pour comparer : même endroit, même sens, et un sujet lointain — de près, beaucoup d'objectifs changent de champ en faisant le point. " +
+                            "Un boîtier APS-C multiplie la focale par 1,5 (1,6 chez Canon) : un 35 mm y cadre comme un 52 mm. " +
+                            "Les bagues des zooms sont approximatives.",
+                        style = Detail,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    val usine = moteur.focaleUsine
+                    val declaree = moteur.focaleDeclaree
+                    val ecartUsine = if (usine != null && declaree != null && declaree > 0) usine / declaree - 1 else null
+                    if (ecartUsine != null && abs(ecartUsine) < 0.15) {
+                        Ligne(
+                            "Mesure d'usine",
+                            fmt(usine!!, 2) + " mm",
+                            "focale mesurée sur ce téléphone à sa fabrication : " +
+                                (if (ecartUsine >= 0) "+" else "−") + fmt(abs(ecartUsine) * 100, 1) + " % par rapport à la déclarée"
+                        )
+                    }
+                    Ligne(
+                        "Étalonnage",
+                        (if (moteur.etalonnage >= 0) "+" else "−") + fmt(abs(moteur.etalonnage) * 100, 1) + " %",
+                        "si ton appareil montre plus large que le rectangle, élargis ; gardé pour ce module",
+                        accent = moteur.etalonnage != 0.0
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Pastille("Cadres plus serrés") { moteur.reglerEtalonnage(moteur.etalonnage - 0.005) }
+                        Pastille("Cadres plus larges") { moteur.reglerEtalonnage(moteur.etalonnage + 0.005) }
+                        Pastille("Zéro", accent = moteur.etalonnage == 0.0) { moteur.reglerEtalonnage(0.0) }
+                        if (ecartUsine != null && abs(ecartUsine) < 0.15) {
+                            Pastille("Valeur d'usine") { moteur.reglerEtalonnage(ecartUsine) }
+                        }
+                    }
                     Separateur()
                     Etiquette("Les ratios de cadrage")
                     Spacer(Modifier.height(8.dp))

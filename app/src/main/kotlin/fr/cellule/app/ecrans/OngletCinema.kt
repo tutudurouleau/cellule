@@ -365,7 +365,7 @@ fun ReglagesViseurCinema(
             }
         }
         Text(
-            "Focales équivalentes 24×36 de chaque module, d'après ce que le téléphone déclare. En mode recadré, Cellule zoome d'elle-même : choisis le module dont la focale est juste en dessous de celle que tu simules.",
+            "Focales équivalentes 24×36 de chaque module (sur la diagonale, comme les fiches techniques), d'après ce que le téléphone déclare. En mode recadré, Cellule zoome d'elle-même : choisis le module dont la focale est juste en dessous de celle que tu simules.",
             style = Detail,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 6.dp)
@@ -388,7 +388,7 @@ fun ReglagesViseurCinema(
     )
     if (moteur.zoomMaximal > moteur.zoomMinimal) {
         Text(
-            "Zoom en cours ×" + nombreCourt(moteur.zoomDemande.toDouble(), 1) +
+            "Zoom en cours ×" + nombreCourt(moteur.zoomApplique, 2) +
                 " (de ×" + nombreCourt(moteur.zoomMinimal.toDouble(), 1) + " à ×" + nombreCourt(moteur.zoomMaximal.toDouble(), 1) + ")",
             style = Detail,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -9,6 +9,7 @@ import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -41,6 +42,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import android.graphics.Rect
 import fr.cellule.core.Cadre
+import fr.cellule.core.ChampTelephone
 import fr.cellule.core.DecodeurLuma
 import fr.cellule.core.Equivalence
 import fr.cellule.core.ExpositionCamera
@@ -142,6 +144,59 @@ class MoteurCamera(private val contexte: Context) {
     var equivalence by mutableStateOf<Equivalence?>(null)
         private set
 
+    /**
+     * Le champ de l'image entière, sans ratio choisi : c'est à lui que les
+     * cadres du viseur se comparent.
+     */
+    var champImage by mutableStateOf<Equivalence?>(null)
+        private set
+
+    /** Le zoom réellement appliqué, lu dans chaque image — pas celui qu'on a demandé. */
+    var zoomApplique by mutableStateOf(1.0)
+        private set
+
+    /** La focale déclarée au zoom 1, et celle mesurée en usine quand le téléphone la publie. */
+    var focaleDeclaree by mutableStateOf<Double?>(null)
+        private set
+    var focaleUsine by mutableStateOf<Double?>(null)
+        private set
+
+    /** Taille de la zone active du capteur, en mm (largeur, hauteur). */
+    var capteurActif by mutableStateOf<Pair<Double, Double>?>(null)
+        private set
+
+    /**
+     * Correction de focale propre à ce module, réglée par l'utilisateur en
+     * comparant avec un appareil de référence : +0,02 la dit 2 % plus longue.
+     */
+    var etalonnage by mutableStateOf(0.0)
+        private set
+
+    fun reglerEtalonnage(valeur: Double) {
+        val v = Math.round(valeur.coerceIn(-0.15, 0.15) * 1000) / 1000.0
+        etalonnage = v
+        etalonnageCourant = v
+        val id = cameraActive ?: return
+        try {
+            preferencesChamp.edit().putFloat("etalonnage_$id", v.toFloat()).apply()
+        } catch (e: Exception) {
+            /* Le réglage vaut pour la séance, même s'il ne s'enregistre pas. */
+        }
+    }
+
+    private val preferencesChamp by lazy { contexte.getSharedPreferences("cellule_champ", Context.MODE_PRIVATE) }
+
+    @Volatile
+    private var etalonnageCourant = 0.0
+
+    /** La focale lue au zoom 1 : la seule qui va avec la taille de capteur publiée. */
+    @Volatile
+    private var focaleAuZoomUn: Double? = null
+    private var focalesDeclarees: List<Double> = emptyList()
+
+    @Volatile
+    private var imageTournee = false
+
     var zoomDemande by mutableStateOf(1f)
         private set
     var zoomMinimal by mutableStateOf(1f)
@@ -163,7 +218,15 @@ class MoteurCamera(private val contexte: Context) {
     }
 
     /** Rapport largeur sur hauteur du flux, dans l'orientation du capteur. */
+    @Volatile
     private var rapportCapteur = 4f / 3f
+
+    /**
+     * Celui de l'aperçu lui-même, s'il le dit : c'est l'image qu'on regarde,
+     * et le seul rapport qui compte pour les cadres dessinés dessus.
+     */
+    @Volatile
+    private var rapportFluxApercu: Float? = null
     private var capteurLargeurMm = 0.0
     private var capteurHauteurMm = 0.0
     private var zoneActive: Rect? = null
@@ -179,6 +242,38 @@ class MoteurCamera(private val contexte: Context) {
     }
 
     fun pincer(facteur: Float) = reglerZoom(zoomDemande * facteur)
+
+    private var apercuCourant: Preview? = null
+    private var analyseCourante: ImageAnalysis? = null
+    private var rotationVoulue: Int? = null
+    private var ecouteEcranPosee = false
+
+    /* Un passage direct de paysage à paysage inversé ne change pas la
+       configuration : seul l'écran le dit. */
+    private val ecouteEcran = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayChanged(displayId: Int) {
+            val ecran = derniereVue?.display ?: return
+            if (ecran.displayId == displayId && ecran.rotation != rotationVoulue) orienter(ecran.rotation)
+        }
+    }
+
+    /**
+     * L'écran a tourné (Surface.ROTATION_…). L'activité ne se recrée pas : sans
+     * ce signal, l'analyse garderait l'ancienne orientation, et le cadre de
+     * l'aperçu — donc tous les cadres dessinés dessus — n'aurait plus les
+     * proportions de l'image.
+     */
+    fun orienter(rotationEcran: Int) {
+        rotationVoulue = rotationEcran
+        try {
+            apercuCourant?.targetRotation = rotationEcran
+            analyseCourante?.targetRotation = rotationEcran
+        } catch (e: Exception) {
+            /* L'aperçu garde son orientation ; la prochaine relance la reprendra. */
+        }
+    }
 
     /** L'exposition automatique a convergé : les deux flux se correspondent. */
     var aeStable by mutableStateOf(false)
@@ -238,6 +333,7 @@ class MoteurCamera(private val contexte: Context) {
         exposition = null
         spot = null
         equivalence = null
+        champImage = null
         aeStable = false
         if (gele) gele = false
         demarrer(p, v)
@@ -352,6 +448,16 @@ class MoteurCamera(private val contexte: Context) {
         erreur = null
         dernierProprietaire = proprietaire
         derniereVue = vue
+        vue.display?.rotation?.let { rotationVoulue = it }
+        if (!ecouteEcranPosee) {
+            try {
+                (contexte.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
+                    ?.registerDisplayListener(ecouteEcran, principal)
+                ecouteEcranPosee = true
+            } catch (e: Exception) {
+                /* Sans écoute, l'orientation reste celle du démarrage. */
+            }
+        }
         val executeurLocal = executeur ?: Executors.newSingleThreadExecutor().also { executeur = it }
         val futur = ProcessCameraProvider.getInstance(contexte)
         futur.addListener({
@@ -367,6 +473,8 @@ class MoteurCamera(private val contexte: Context) {
                 Camera2Interop.Extender(constructeurApercu).setSessionCaptureCallback(rappelCapture)
                 val apercu = constructeurApercu.build()
                 apercu.setSurfaceProvider(vue.surfaceProvider)
+                rotationVoulue?.let { apercu.targetRotation = it }
+                apercuCourant = apercu
 
                 val analyse = ImageAnalysis.Builder()
                     .setResolutionSelector(selecteur)
@@ -374,6 +482,8 @@ class MoteurCamera(private val contexte: Context) {
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                     .build()
                 analyse.setAnalyzer(executeurLocal) { image -> analyser(image) }
+                rotationVoulue?.let { analyse.targetRotation = it }
+                analyseCourante = analyse
 
                 if (cameras.isEmpty()) cameras = recenser(provider)
                 val voulue = cameraChoisie
@@ -409,6 +519,13 @@ class MoteurCamera(private val contexte: Context) {
                     provider.bindToLifecycle(proprietaire, choix, apercu, analyse)
                 }
                 camera = cam
+                rapportFluxApercu = try {
+                    apercu.resolutionInfo?.cropRect?.let { r ->
+                        if (r.width() > 0 && r.height() > 0) r.width().toFloat() / r.height() else null
+                    }
+                } catch (e: Exception) {
+                    null
+                }
                 cameraActive = try {
                     Camera2CameraInfo.from(cam.cameraInfo).cameraId
                 } catch (e: Exception) {
@@ -440,6 +557,17 @@ class MoteurCamera(private val contexte: Context) {
         }
         camera = null
         captureImage = null
+        apercuCourant = null
+        analyseCourante = null
+        if (ecouteEcranPosee) {
+            try {
+                (contexte.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
+                    ?.unregisterDisplayListener(ecouteEcran)
+            } catch (e: Exception) {
+                /* rien à faire */
+            }
+            ecouteEcranPosee = false
+        }
         executeur?.shutdown()
         executeur = null
         dernierProprietaire = null
@@ -450,7 +578,7 @@ class MoteurCamera(private val contexte: Context) {
 
     /** Le champ de la photo qu'on prendrait maintenant, selon que le téléphone est couché ou debout. */
     fun champPhoto(couche: Boolean): fr.cellule.core.ChampPhoto? {
-        val e = equivalence ?: return null
+        val e = champImage ?: return null
         /* L'équivalence est donnée dans le sens du capteur : son grand côté
            est la largeur d'une photo couchée, la hauteur d'une photo debout. */
         return if (couche) fr.cellule.core.ChampPhoto(e.angleHorizontal, e.angleVertical)
@@ -460,11 +588,14 @@ class MoteurCamera(private val contexte: Context) {
     /** Libellé de la caméra qui tourne, pour le noter avec le plan. */
     fun libelleCameraActive(): String {
         val c = cameras.firstOrNull { it.id == cameraActive }
-        val eq = equivalence?.equivalentDiagonal ?: c?.equivalent
+        val e = champImage
         return listOfNotNull(
-            eq?.let { "équivalent ${Math.round(it)} mm" },
-            equivalence?.let { "focale réelle ${String.format(Locale.FRANCE, "%.2f", it.focaleReelleMm)} mm" },
-            if (zoomDemande != 1f) "zoom ×" + String.format(Locale.FRANCE, "%.1f", zoomDemande) else null
+            if (e != null) "équivalent 24×36 ${Math.round(e.equivalentGrandCote)} mm (grand côté), " +
+                "${Math.round(e.equivalentDiagonal)} mm (diagonale)"
+            else c?.equivalent?.let { "équivalent ${Math.round(it)} mm (diagonale)" },
+            focaleDeclaree?.let { "focale réelle ${String.format(Locale.FRANCE, "%.2f", it)} mm" },
+            if (Math.abs(zoomApplique - 1.0) > 0.02) "zoom ×" + String.format(Locale.FRANCE, "%.2f", zoomApplique) else null,
+            if (etalonnage != 0.0) "étalonnage " + String.format(Locale.FRANCE, "%+.1f", etalonnage * 100) + " %" else null
         ).joinToString(" · ")
     }
 
@@ -532,9 +663,12 @@ class MoteurCamera(private val contexte: Context) {
                 val focale = c2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
                     ?.firstOrNull()?.toDouble() ?: return@mapNotNull null
                 val taille = c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+                val matrice = c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+                val active = c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
                 val equivalent = if (taille != null && taille.width > 0f && taille.height > 0f && focale > 0.0) {
-                    Focales.equivalence(Cadre(taille.width.toDouble(), taille.height.toDouble()), focale)
-                        .equivalentDiagonal
+                    val l = ChampTelephone.zoneActiveMm(taille.width.toDouble(), matrice?.width ?: 0, active?.width() ?: 0)
+                    val h = ChampTelephone.zoneActiveMm(taille.height.toDouble(), matrice?.height ?: 0, active?.height() ?: 0)
+                    Focales.equivalence(Cadre(l, h), focale).equivalentDiagonal
                 } else null
                 CameraTelephone(c2.cameraId, focale, equivalent)
             } catch (e: Exception) {
@@ -544,15 +678,38 @@ class MoteurCamera(private val contexte: Context) {
 
     /** Taille physique du capteur et débattement de zoom : invariants de l'appareil. */
     private fun relevePlanFocal(cam: Camera) {
+        val id = cameraActive
+        val lu = if (id != null) try {
+            preferencesChamp.getFloat("etalonnage_$id", 0f).toDouble()
+        } catch (e: Exception) {
+            0.0
+        } else 0.0
+        etalonnage = lu
+        etalonnageCourant = lu
         try {
             val info = Camera2CameraInfo.from(cam.cameraInfo)
-            info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.let {
-                capteurLargeurMm = it.width.toDouble()
-                capteurHauteurMm = it.height.toDouble()
+            val physique = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+            val matrice = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+            val active = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+            zoneActive = active
+            focaleAuZoomUn = null
+            capteurLargeurMm = 0.0
+            capteurHauteurMm = 0.0
+            capteurActif = null
+            if (physique != null && physique.width > 0f && physique.height > 0f) {
+                /* La taille publiée couvre toute la matrice ; l'image n'en lit que la zone active. */
+                capteurLargeurMm = ChampTelephone.zoneActiveMm(physique.width.toDouble(), matrice?.width ?: 0, active?.width() ?: 0)
+                capteurHauteurMm = ChampTelephone.zoneActiveMm(physique.height.toDouble(), matrice?.height ?: 0, active?.height() ?: 0)
+                capteurActif = capteurLargeurMm to capteurHauteurMm
             }
-            zoneActive = info.getCameraCharacteristic(
-                CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE
-            )
+            focalesDeclarees = info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                ?.map { it.toDouble() }?.filter { it > 0.0 } ?: emptyList()
+            focaleDeclaree = focalesDeclarees.singleOrNull()
+            focaleUsine = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && physique != null && matrice != null) {
+                info.getCameraCharacteristic(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION)
+                    ?.firstOrNull()?.toDouble()
+                    ?.let { ChampTelephone.focaleEtalonneeMm(it, physique.width.toDouble(), matrice.width) }
+            } else null
         } catch (e: Exception) {
             /* Sans ces caractéristiques, l'onglet des focales le dira. */
         }
@@ -602,6 +759,15 @@ class MoteurCamera(private val contexte: Context) {
             val maintenant = SystemClock.elapsedRealtime()
             if (maintenant - derniereLecture < 100) return
             derniereLecture = maintenant
+            /* Le champ d'abord : il ne dépend pas de l'exposition, et un
+               téléphone qui tait son temps de pose ne doit pas le priver de cadres. */
+            val champ = calculeChamp(result)
+            if (champ != null) principal.post {
+                equivalence = champ.cadre
+                champImage = champ.image
+                zoomApplique = champ.zoom
+                focaleDeclaree = champ.focale
+            }
             val temps = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: return
             val sensibilite = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: return
             val ouverture = result.get(CaptureResult.LENS_APERTURE)?.toDouble() ?: ouvertureParDefaut
@@ -621,36 +787,51 @@ class MoteurCamera(private val contexte: Context) {
                 etatAe != CaptureResult.CONTROL_AE_STATE_PRECAPTURE
 
             val lecture = ExpositionCamera(ouverture, temps, isoEffectif, compensation())
-            val equiv = calculeEquivalence(result)
             principal.post {
                 if (!gele) {
                     exposition = lecture
                     aeStable = stable
                 }
-                if (equiv != null) equivalence = equiv
             }
         }
     }
 
+    /** Ce qu'une image dit de son champ : avec le ratio choisi, sans, et le zoom appliqué. */
+    private class LectureChamp(val cadre: Equivalence, val image: Equivalence, val zoom: Double, val focale: Double)
+
     /**
-     * La focale déclarée et la zone de capteur réellement lue donnent l'angle
-     * de champ ; le reste n'est que géométrie.
+     * La focale du zoom 1, la zone active du capteur et la part qu'en montre
+     * l'image donnent l'angle de champ ; le reste n'est que géométrie.
+     * Voir [ChampTelephone] pour les pièges qu'on évite ici.
      */
-    private fun calculeEquivalence(result: TotalCaptureResult): Equivalence? {
-        val focale = result.get(CaptureResult.LENS_FOCAL_LENGTH)?.toDouble() ?: return null
-        if (focale <= 0.0 || capteurLargeurMm <= 0.0) return null
-        val active = zoneActive ?: return null
+    private fun calculeChamp(result: TotalCaptureResult): LectureChamp? {
+        if (capteurLargeurMm <= 0.0 || capteurHauteurMm <= 0.0) return null
+        val lue = result.get(CaptureResult.LENS_FOCAL_LENGTH)?.toDouble()?.takeIf { it > 0.0 }
+        val rapportZoom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+            result.get(CaptureResult.CONTROL_ZOOM_RATIO)?.toDouble() else null
+        if (lue != null && (rapportZoom == null || Math.abs(rapportZoom - 1.0) < 0.005)) focaleAuZoomUn = lue
+        val focale = focaleAuZoomUn ?: focalesDeclarees.singleOrNull() ?: lue ?: return null
+        val active = zoneActive
         val recadrage = result.get(CaptureResult.SCALER_CROP_REGION)
-        val fx = if (recadrage != null && active.width() > 0)
+        val fl = if (recadrage != null && active != null && active.width() > 0)
             recadrage.width().toDouble() / active.width() else 1.0
-        val fy = if (recadrage != null && active.height() > 0)
+        val fh = if (recadrage != null && active != null && active.height() > 0)
             recadrage.height().toDouble() / active.height() else 1.0
-        val cadre = Focales.cadreUtile(
-            capteurLargeurMm, capteurHauteurMm,
-            fx.coerceIn(0.001, 1.0), fy.coerceIn(0.001, 1.0),
-            ratioSortie ?: rapportCapteur.toDouble()
+        val fraction = ChampTelephone.fractionVue(fl, fh, rapportZoom)
+        val image = ChampTelephone.equivalence(
+            focale, capteurLargeurMm, capteurHauteurMm, fraction,
+            (rapportFluxApercu ?: rapportCapteur).toDouble(), etalonnageCourant
         )
-        return Focales.equivalence(cadre, focale)
+        val ratio = ratioSortie
+        /* Le ratio se découpe dans l'image affichée, dans le sens de l'écran. */
+        val cadre = if (ratio == null) image else Focales.equivalence(
+            Focales.cadreUtile(
+                image.cadre.largeurMm, image.cadre.hauteurMm, 1.0, 1.0,
+                ChampTelephone.rapportDansLeSensDuCapteur(ratio, imageTournee)
+            ),
+            image.focaleReelleMm
+        )
+        return LectureChamp(cadre, image, 1.0 / fraction.coerceIn(0.001, 4.0), focale)
     }
 
     private fun analyser(image: ImageProxy) {
@@ -674,11 +855,12 @@ class MoteurCamera(private val contexte: Context) {
                 rayonRelatif = rayon
             )
             rapportCapteur = image.width.toFloat() / image.height.toFloat()
-            val rapport = if (rotation % 180 == 90) {
-                image.height.toFloat() / image.width.toFloat()
-            } else {
-                image.width.toFloat() / image.height.toFloat()
-            }
+            imageTournee = rotation % 180 == 90
+            /* Le cadre de l'aperçu prend les proportions de l'image affichée.
+               Si l'aperçu n'a pas celles de l'analyse (rare), c'est l'aperçu qui
+               gagne : les cadres dessinés dessus doivent tomber juste. */
+            val brut = rapportFluxApercu ?: rapportCapteur
+            val rapport = if (rotation % 180 == 90) 1f / brut else brut
             val diag = Diagnostic(
                 largeur = image.width,
                 hauteur = image.height,

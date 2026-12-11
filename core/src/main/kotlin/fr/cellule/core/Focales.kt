@@ -91,9 +91,110 @@ data class Equivalence(
     /** Focale 24×36 de même angle diagonal — la convention des fabricants. */
     val equivalentDiagonal: Double
 ) {
+    /** Angle le long du grand côté de l'image, quel que soit le sens où on la tient. */
+    val angleGrandCote: Double
+        get() = maxOf(angleHorizontal, angleVertical)
+
+    /** Angle le long du petit côté. */
+    val anglePetitCote: Double
+        get() = minOf(angleHorizontal, angleVertical)
+
+    /**
+     * Focale 24×36 qui cadre le même grand côté : celle qu'on compare à un
+     * appareil plein format, tenu dans le même sens que le téléphone.
+     */
+    val equivalentGrandCote: Double
+        get() = Focales.focalePourAngle(angleGrandCote, Focales.LARGEUR_REFERENCE)
+
     /** Le facteur qu'on appelle « de conversion », ou « de recadrage ». */
     val facteurDeConversion: Double
-        get() = if (focaleReelleMm > 0) equivalentHorizontal / focaleReelleMm else Double.NaN
+        get() = if (focaleReelleMm > 0) equivalentGrandCote / focaleReelleMm else Double.NaN
+}
+
+/* ── Le champ réel d'une caméra de téléphone ─────────────────────────────── */
+
+/**
+ * Ce que montre vraiment une caméra de téléphone, d'après ses métadonnées.
+ *
+ * Trois pièges, chacun suffisant pour fausser un cadre de plusieurs dizaines
+ * de pour cent :
+ *
+ * - le zoom. Depuis Android 11, il passe par CONTROL_ZOOM_RATIO et non plus
+ *   par le recadrage (SCALER_CROP_REGION, qui reste alors plein) : qui ne lit
+ *   que le recadrage croit l'image toujours au zoom 1 ;
+ * - la focale publiée dans chaque image. Sur un téléphone à plusieurs modules,
+ *   elle devient celle du module qui tourne (ultra grand-angle, téléobjectif)
+ *   alors que la taille de capteur publiée reste celle du module principal.
+ *   Le rapport de zoom, lui, est toujours rapporté au champ du zoom 1 : on
+ *   prend donc la focale lue au zoom 1, et on lui applique ce rapport ;
+ * - la taille du capteur. SENSOR_INFO_PHYSICAL_SIZE mesure toute la matrice
+ *   de pixels, bordures comprises ; l'image n'en lit que la zone active.
+ */
+object ChampTelephone {
+
+    /** La dimension de la zone active, en mm, d'après celle de la matrice entière. */
+    fun zoneActiveMm(physiqueMm: Double, matricePx: Int, activePx: Int): Double =
+        if (matricePx > 0 && activePx in 1..matricePx) physiqueMm * activePx / matricePx else physiqueMm
+
+    /**
+     * La part du champ « zoom 1 » que montre l'image, la même sur les deux
+     * axes : un zoom resserre autant la largeur que la hauteur ; si le
+     * recadrage n'a pas les proportions du capteur, l'écart n'est qu'un format
+     * de flux, que [Focales.cadreUtile] retaille à part.
+     *
+     * [recadrageL] et [recadrageH] : SCALER_CROP_REGION rapporté à la zone
+     * active. [rapportZoom] : CONTROL_ZOOM_RATIO, null avant Android 11.
+     * CameraX ne zoome jamais par les deux voies à la fois ; un téléphone qui
+     * recopie son zoom dans le recadrage ne doit pas être compté deux fois.
+     */
+    fun fractionVue(recadrageL: Double, recadrageH: Double, rapportZoom: Double?): Double {
+        val lu = maxOf(recadrageL, recadrageH)
+        val recadrage = if (lu > 0 && !lu.isNaN()) lu.coerceAtMost(1.0) else 1.0
+        val z = rapportZoom?.takeIf { it > 0 && !it.isNaN() } ?: return recadrage
+        val parZoom = 1.0 / z
+        return when {
+            abs(recadrage - 1.0) < 0.01 -> parZoom
+            abs(recadrage / parZoom - 1.0) < 0.03 -> recadrage
+            else -> recadrage * parZoom
+        }
+    }
+
+    /**
+     * L'équivalence de l'image affichée.
+     *
+     * [rapportImage] est celui de l'image dans le sens du capteur (grand côté
+     * en largeur) ; un cadre choisi à l'écran se convertit avec [rapportDansLeSensDuCapteur].
+     * [etalonnage] corrige la focale déclarée : +0,02 la dit 2 % plus longue.
+     */
+    fun equivalence(
+        focaleZoomUnMm: Double,
+        actifLargeurMm: Double,
+        actifHauteurMm: Double,
+        fraction: Double,
+        rapportImage: Double,
+        etalonnage: Double = 0.0
+    ): Equivalence {
+        val f = fraction.coerceIn(0.001, 4.0)
+        val cadre = Focales.cadreUtile(actifLargeurMm, actifHauteurMm, f, f, rapportImage)
+        return Focales.equivalence(cadre, focaleZoomUnMm * (1 + etalonnage))
+    }
+
+    /**
+     * Un ratio choisi sur l'écran, ramené dans le sens du capteur. Téléphone
+     * debout, l'image est tournée d'un quart de tour : un 3:2 couché à l'écran
+     * se prend dans la hauteur du capteur.
+     */
+    fun rapportDansLeSensDuCapteur(rapportEcran: Double, imageTournee: Boolean): Double =
+        if (imageTournee && rapportEcran > 0) 1.0 / rapportEcran else rapportEcran
+
+    /**
+     * La focale mesurée en usine (LENS_INTRINSIC_CALIBRATION, en pixels de la
+     * matrice), en mm. Null si le téléphone ne la publie pas ou publie un zéro.
+     */
+    fun focaleEtalonneeMm(fxPx: Double, physiqueLargeurMm: Double, matriceLargeurPx: Int): Double? {
+        if (fxPx <= 1.0 || fxPx.isNaN() || physiqueLargeurMm <= 0 || matriceLargeurPx <= 0) return null
+        return fxPx * physiqueLargeurMm / matriceLargeurPx
+    }
 }
 
 /* ── Les focales qu'on apprend à reconnaître ─────────────────────────────── */

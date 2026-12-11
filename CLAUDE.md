@@ -3,7 +3,12 @@
 Appli Android de photo et de cinéma pour un étudiant en cinéma (prépa Louis-Lumière),
 qui teste sur son téléphone.
 
-- **Où on en est** : **v5.7** (versionName 5.7) : le plan de feu refait d'après
+- **Où on en est** : **v5.7.1** : cadrage et focales fiabilisés (`ChampTelephone` dans
+  `core/Focales.kt`, testé) — le zoom se lit dans CONTROL_ZOOM_RATIO (Android 11+, le
+  recadrage reste plein), focale prise au zoom 1, zone active du capteur et non matrice
+  entière, ratio choisi découpé dans le sens de l'écran, orientation suivie
+  (`MoteurCamera.orienter` + écoute de l'écran), cadres emboîtés = vrai 24×36 en 3:2 et
+  étiquetés, étalonnage par module (préférences « cellule_champ »). Avant, **v5.7** : le plan de feu refait d'après
   `docs/plan-de-feu/BRIEF-FABLE.md` — P1 fait (palette claire/sombre `PaletteSol`, symboles
   fins, numéros, tableau, légende sans doublon, faisceaux en dégradé, gestes : appui long,
   lasso, poignées, guides, pose depuis la palette, tracé des murs). Logique testée dans
