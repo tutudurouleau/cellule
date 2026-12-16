@@ -52,6 +52,24 @@ sélection partagée entre appareils) et CamCad Design (cellule qui suit le proj
   relaie ses mesures au réseau ; mesuré contre calculé sur le plan).
 - 6.4 : la montre. 6.5 : le direct à distance par internet.
 
+## iPhone (décision de l'utilisateur : aucun téléphone ne doit être un frein)
+
+Le matériel (cellule physique, montre) se fait dans d'autres sessions : ici, l'appli seule.
+
+- Protocole du réseau défini dans `core` (Kotlin pur), documenté, indépendant du tuyau.
+- Tuyaux communs aux deux mondes, pas de service propre à Google : Wi-Fi local
+  (même réseau ou partage de connexion d'un téléphone ; découverte mDNS/Bonjour, TCP),
+  puis Bluetooth basse consommation (sans infrastructure, avec relais). Wi-Fi Aware
+  (Android 8+ selon le matériel ; ouvert par Apple depuis iOS 26, à vérifier) plus tard.
+  Un téléphone relaie d'un tuyau à l'autre : Android et iPhone dans le même maillage.
+- Appli iPhone : passer `core` en Kotlin Multiplatform (dépendances Java à remplacer :
+  zlib et Base64 de PlanCodec, Normalizer, BigDecimal, Math.*, String.format), puis
+  Compose Multiplatform pour l'interface ; à réécrire par plateforme : caméra/posemètre,
+  capteurs, PDF, galerie, préférences, réseau. Compilation iOS sur les machines macOS de
+  GitHub (dépôt public : gratuit). Installer sur un iPhone : compte développeur Apple
+  (99 €/an) et TestFlight ; sans lui, réinstallation tous les 7 jours depuis un ordinateur.
+  Première appli iPhone utile : plan de feu + réseau (ce dont les amis ont besoin).
+
 ## Plus tard
 
 - Direct à distance par internet : Firebase Realtime Database, offre gratuite Spark
