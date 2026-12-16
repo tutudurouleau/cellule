@@ -8,8 +8,10 @@ qui teste sur son téléphone.
   physiques imposés par `Camera2Interop.Extender.setPhysicalCameraId` (pas de zoom, champ
   et exposition lus sur l'objectif), repli sans capture puis vers la principale si refus ;
   `ChoixModules` + `DiagnosticCameras` (ecrans/ModulesTelephone.kt : liste système, objectifs,
-  numéros non listés 0-20, 60-63, 100-103). En attente : diagnostic de l'utilisateur
-  (Xiaomi). Avant, **v5.7.1** : cadrage et focales fiabilisés (`ChampTelephone` dans
+  numéros non listés 0-20, 60-63, 100-103). Diagnostic de l'utilisateur (Xiaomi) :
+  modules secondaires indisponibles, dossier clos (le zoom reste). **Prochaine grande
+  étape : v6**, plan au sol partagé en direct sur le plateau, en maillage
+  (`docs/v6/PLAN-V6.md`, à valider avant de coder). Avant, **v5.7.1** : cadrage et focales fiabilisés (`ChampTelephone` dans
   `core/Focales.kt`, testé) — le zoom se lit dans CONTROL_ZOOM_RATIO (Android 11+, le
   recadrage reste plein), focale prise au zoom 1, zone active du capteur et non matrice
   entière, ratio choisi découpé dans le sens de l'écran, orientation suivie
