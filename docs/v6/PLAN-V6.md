@@ -48,8 +48,22 @@ sélection partagée entre appareils) et CamCad Design (cellule qui suit le proj
 - 6.1 : suivre la sélection d'un autre, lasso à main levée, couleurs.
 - 6.2 : dossiers du projet partagés : repérages (photos par morceaux, adressées par
   empreinte), lieux, listes, carnets.
-- 6.3 : la cellule physique en Bluetooth basse consommation (le téléphone la lit et
-  relaie ses mesures au réseau ; mesuré contre calculé sur le plan).
+- 6.3 : la mesure en réseau.
+  - Assistant d'étalonnage pas à pas (décidé : en v6, pas en 5.7.x). Il remplace le
+    formulaire actuel de Mesurer (matière + EV de référence → un écart) :
+    1. préparer : carte grise ou feuille blanche mate, lumière uniforme, cellule de
+       référence au dôme ou au spot (conversion faite par l'appli) ;
+    2. viser : cadre spot, attente d'une exposition stable, moyenne sur 2-3 s, refus si
+       la zone n'est pas uniforme ou est brûlée ;
+    3. entrer la valeur de la référence ;
+    4. deuxième lumière, plus sombre : alerte si l'écart varie de plus d'1/3 de diaph ;
+    5. résultat gardé avec la date, la référence et la précision ; badge « étalonné »
+       dans Mesurer. Sans référence, l'appli dit qu'elle ne peut pas être précise.
+  - Étalonner un téléphone sur un autre : deux téléphones connectés visent la même
+    carte, l'écart se calcule tout seul (un iPhone étalonné sert de référence à un
+    Android, et inversement).
+  - La cellule physique en Bluetooth basse consommation (le téléphone la lit et
+    relaie ses mesures au réseau ; mesuré contre calculé sur le plan), référence commune.
 - 6.4 : la montre. 6.5 : le direct à distance par internet.
 
 ## iPhone (décision de l'utilisateur : aucun téléphone ne doit être un frein)
@@ -69,6 +83,15 @@ Le matériel (cellule physique, montre) se fait dans d'autres sessions : ici, l'
   GitHub (dépôt public : gratuit). Installer sur un iPhone : compte développeur Apple
   (99 €/an) et TestFlight ; sans lui, réinstallation tous les 7 jours depuis un ordinateur.
   Première appli iPhone utile : plan de feu + réseau (ce dont les amis ont besoin).
+  Solution gratuite de dépannage : SideStore (réglage une fois avec l'ordinateur, puis
+  re-signature sur le téléphone tous les 7 jours ; fragile, 3 applis, un par personne).
+- L'ancienne appli Swift (branche `claude/cellule-ios-android-compat-sr7roz` : Mesurer,
+  Estimer, Carnet, Tables) n'est pas reprise : deux codes de calcul finiraient par
+  diverger. Les mêmes formules via `core` partagé.
+- Mesures identiques d'un téléphone à l'autre : sur le ciel, un iPhone 16 Pro Max lisait
+  EV 16 et le Redmi de l'utilisateur EV 15 ou 14,5. Cause : cible de l'exposition auto et
+  ISO annoncé propres à chaque marque ; le ciel n'est pas une référence. Réponse :
+  étalonnage par téléphone (voir 6.3), jamais une table d'écarts de seconde main.
 
 ## Plus tard
 
