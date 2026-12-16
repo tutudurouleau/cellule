@@ -10,8 +10,9 @@ qui teste sur son téléphone.
   `ChoixModules` + `DiagnosticCameras` (ecrans/ModulesTelephone.kt : liste système, objectifs,
   numéros non listés 0-20, 60-63, 100-103). Diagnostic de l'utilisateur (Xiaomi) :
   modules secondaires indisponibles, dossier clos (le zoom reste). **Prochaine grande
-  étape : v6**, plan au sol partagé en direct sur le plateau, en maillage
-  (`docs/v6/PLAN-V6.md`, à valider avant de coder). Avant, **v5.7.1** : cadrage et focales fiabilisés (`ChampTelephone` dans
+  étape : v6**, le réseau du projet (plans de feu à plusieurs en direct, maillage sur le
+  plateau, repérages et dossiers partagés, la cellule physique et la montre de
+  l'utilisateur), puis **v7 = DMX** (`docs/v6/PLAN-V6.md`, à valider avant de coder). Avant, **v5.7.1** : cadrage et focales fiabilisés (`ChampTelephone` dans
   `core/Focales.kt`, testé) — le zoom se lit dans CONTROL_ZOOM_RATIO (Android 11+, le
   recadrage reste plein), focale prise au zoom 1, zone active du capteur et non matrice
   entière, ratio choisi découpé dans le sens de l'écran, orientation suivie
