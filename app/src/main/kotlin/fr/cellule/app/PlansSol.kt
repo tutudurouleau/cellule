@@ -143,7 +143,8 @@ object PlansSol {
             gelatine = o.optString("gelatine", ""),
             notes = o.optString("notes", ""),
             numero = if (o.has("num")) o.optInt("num", 0).takeIf { it > 0 } else null,
-            objet = o.optString("objet", "")
+            objet = o.optString("objet", ""),
+            couleur = o.optString("couleur", "")
         )
     }
 
@@ -169,6 +170,7 @@ object PlansSol {
         if (e.gelatine.isNotBlank()) o.put("gelatine", e.gelatine)
         e.numero?.let { o.put("num", it) }
         if (e.objet.isNotBlank()) o.put("objet", e.objet)
+        if (e.couleur.isNotBlank()) o.put("couleur", e.couleur)
         return o
     }
 

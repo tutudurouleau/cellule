@@ -87,7 +87,9 @@ data class ElementSol(
     /** Son numéro sur le plan de feu ; null : donné d'office, dans l'ordre d'ajout. */
     val numero: Int? = null,
     /** Le sous-type (nom d'un [ObjetSol]) d'un élément de machinerie, de décor ou d'énergie ; vide : aucun. */
-    val objet: String = ""
+    val objet: String = "",
+    /** Sa couleur sur le plan, « #RRGGBB » ; vide : celle de son type (ou de sa gélatine). */
+    val couleur: String = ""
 ) {
     val libelle: String
         get() = when {
