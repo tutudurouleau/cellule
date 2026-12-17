@@ -364,4 +364,36 @@ class ReseauTest {
         }
         assertTrue(s.changes["b"]!!.isNotEmpty())
     }
+
+    @Test
+    fun jeNEcraseRienQueJeNAiPasRecu() {
+        val s = Simu()
+        val a = s.noeud("a", cle)
+        val b = s.noeud("b", cle)
+        s.relier(a, b)
+        val plan = planTest()
+        a.ecrire("plan:c", PlanPartage.changementsDepuis(null, plan))
+        s.pomper()
+        /* B change la gélatine ; A, qui ne l'a pas encore reçue, déplace le projecteur et renomme le plan. */
+        val chezB = PlanPartage.plan(b.projet.document("plan:c")!!, PlanSol(100, ""))
+        b.ecrire("plan:c", PlanPartage.changementsDepuis(chezB, chezB.copy(elements = chezB.elements.map { if (it.identifiant == 1L) it.copy(gelatine = "CTO") else it })))
+        val aModifie = plan.copy(nom = "Salon, nuit", elements = plan.elements.map { if (it.identifiant == 1L) it.copy(x = 7.0) else it })
+        val ecritures = PlanPartage.changementsDepuis(plan, aModifie)
+        assertEquals(setOf("x"), ecritures[PlanPartage.cleElement(1)]!!.keys)
+        a.ecrire("plan:c", ecritures)
+        s.pomper()
+        listOf(a, b).forEach { n ->
+            val doc = n.projet.document("plan:c")!!
+            val e = PlanPartage.plan(doc, PlanSol(0, "")).element(1)!!
+            assertEquals(7.0, e.x)
+            assertEquals("CTO", e.gelatine)
+            assertEquals("Salon, nuit", PlanPartage.appliquer(PlanSol(0, "x"), doc, setOf(Document.META)).nom)
+        }
+        /* Rien n'a changé : rien ne part. */
+        assertTrue(PlanPartage.changementsDepuis(aModifie, aModifie).isEmpty())
+        /* Un projecteur retiré : sa suppression part. */
+        val sans = aModifie.copy(elements = aModifie.elements.filter { it.identifiant != 1L })
+        assertEquals(null, PlanPartage.changementsDepuis(aModifie, sans)[PlanPartage.cleElement(1)])
+        assertTrue(PlanPartage.cleElement(1) in PlanPartage.changementsDepuis(aModifie, sans).keys)
+    }
 }

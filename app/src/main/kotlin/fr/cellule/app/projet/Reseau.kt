@@ -25,8 +25,6 @@ import fr.cellule.core.reseau.Presence
 import fr.cellule.core.reseau.Projet
 import fr.cellule.core.reseau.jvm.EcouteurMoteur
 import fr.cellule.core.reseau.jvm.MoteurReseau
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
 import org.json.JSONObject
 import java.io.File
 import java.security.SecureRandom
@@ -47,9 +45,6 @@ import java.util.concurrent.TimeUnit
  * des documents, renvoyées à chaque changement.
  */
 object Reseau {
-
-    /** Un plan du projet a changé chez quelqu'un d'autre : l'éditeur ouvert l'applique sans rien perdre du reste. */
-    data class ChangementPlan(val planLocal: Long, val doc: Document, val cles: Set<String>)
 
     data class ResumeProjet(val id: String, val nom: String)
 
@@ -91,8 +86,23 @@ object Reseau {
     var bluetooth by mutableStateOf(false)
         private set
 
-    private val changements = MutableSharedFlow<ChangementPlan>(extraBufferCapacity = 64)
-    val changementsPlans: SharedFlow<ChangementPlan> get() = changements
+    /*
+     * Pour chaque plan partagé, le plan tel qu'envoyé ou reçu en dernier : on
+     * n'envoie que ce qui a changé depuis, champ par champ. Tout se passe sur
+     * le fil de l'écran, dans le même instant que l'éditeur ouvert : la base
+     * et le plan affiché ne se décalent jamais.
+     */
+    private val bases = HashMap<Long, PlanSol>()
+    private val ecouteursPlans = HashMap<Long, (Document, Set<String>) -> Unit>()
+
+    /** L'éditeur ouvert sur ce plan reçoit les changements des autres au moment même où ils arrivent. */
+    fun ecouterPlan(planLocal: Long, f: (Document, Set<String>) -> Unit) {
+        ecouteursPlans[planLocal] = f
+    }
+
+    fun oublierPlan(planLocal: Long, f: (Document, Set<String>) -> Unit) {
+        if (ecouteursPlans[planLocal] === f) ecouteursPlans.remove(planLocal)
+    }
 
     private var moteur: MoteurReseau? = null
     private var wifi: WifiLocal? = null
@@ -236,6 +246,7 @@ object Reseau {
         liens = emptyList()
         presences = emptyList()
         documents = emptyMap()
+        bases.clear()
         actif = null
     }
 
@@ -410,13 +421,17 @@ object Reseau {
     fun publierPlan(plan: PlanSol) {
         val docId = docDuPlan(plan.identifiant) ?: return
         val m = moteur ?: return
-        m.poster { n -> n.ecrire(docId, PlanPartage.changements(plan, n.projet.document(docId))) }
+        val base = bases[plan.identifiant] ?: documents[docId]?.let { PlanPartage.plan(it, plan) }
+        val ecritures = PlanPartage.changementsDepuis(base, plan)
+        bases[plan.identifiant] = plan
+        if (ecritures.isNotEmpty()) m.poster { n -> n.ecrire(docId, ecritures) }
     }
 
     /** Détache un plan local du projet : il reste chez moi, les autres le gardent. */
     fun detacherPlan(planLocal: Long) {
         val id = actif ?: return
         val docId = docDuPlan(planLocal) ?: return
+        bases.remove(planLocal)
         ecrireLiensPlans(liensPlans() - docId)
         prefs.edit().putStringSet("ignores:$id", ignores() + docId).apply()
     }
@@ -434,6 +449,7 @@ object Reseau {
         val base = PlanSol(System.currentTimeMillis(), doc.titre.ifBlank { "Plan partagé" })
         val p = PlanPartage.plan(doc, base)
         PlansSol.appliquerDistant(p)
+        bases[p.identifiant] = p
         ecrireLiensPlans(liensPlans() + (doc.id to p.identifiant))
         return p.identifiant
     }
@@ -451,7 +467,8 @@ object Reseau {
             return
         }
         PlansSol.appliquerDistant(PlanPartage.appliquer(p, doc, cles))
-        changements.tryEmit(ChangementPlan(local, doc, cles))
+        bases[local]?.let { bases[local] = PlanPartage.appliquer(it, doc, cles) }
+        ecouteursPlans[local]?.invoke(doc, cles)
     }
 
     /** Ce que je fais dans un plan, pour les autres : ma sélection et ce que je regarde. */

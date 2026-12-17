@@ -185,4 +185,29 @@ object PlanDeFeu {
         val proche = Math.round(r / pas) * pas
         return Boussole.normaliser(if (abs(r - proche) <= tolerance) proche else r)
     }
+
+    /** Le point est-il dans le contour tracé au doigt (lasso libre) ? Le contour se referme tout seul. */
+    fun dansContour(x: Double, y: Double, contour: List<Pair<Double, Double>>): Boolean {
+        if (contour.size < 3) return false
+        var dedans = false
+        var j = contour.size - 1
+        for (i in contour.indices) {
+            val (xi, yi) = contour[i]
+            val (xj, yj) = contour[j]
+            if ((yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) dedans = !dedans
+            j = i
+        }
+        return dedans
+    }
+
+    /** Les couleurs qu'on peut donner à un élément du plan. */
+    val COULEURS = listOf("#E53935", "#FB8C00", "#F4C20D", "#43A047", "#00ACC1", "#1E88E5", "#8E24AA", "#D81B60", "#6D4C41", "#546E7A")
+
+    /** « #RRGGBB » en couleur opaque (0xFFRRGGBB) ; null si vide ou mal écrit. */
+    fun couleurRvb(texte: String): Int? {
+        val t = texte.trim().removePrefix("#")
+        if (t.length != 6) return null
+        val v = t.toIntOrNull(16) ?: return null
+        return v or (0xFF shl 24)
+    }
 }

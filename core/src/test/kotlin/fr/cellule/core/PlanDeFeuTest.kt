@@ -88,4 +88,25 @@ class PlanDeFeuTest {
         assertEquals(90.0, PlanDeFeu.calerRotation(92.0), 1e-9)
         assertEquals(97.0, PlanDeFeu.calerRotation(97.0), 1e-9)
     }
+
+    @Test
+    fun lassoLibre() {
+        /* Un « L » tracé au doigt : le creux du L n'est pas pris. */
+        val l = listOf(0.0 to 0.0, 2.0 to 0.0, 2.0 to 1.0, 1.0 to 1.0, 1.0 to 3.0, 0.0 to 3.0)
+        kotlin.test.assertTrue(PlanDeFeu.dansContour(0.5, 2.5, l))
+        kotlin.test.assertTrue(PlanDeFeu.dansContour(1.5, 0.5, l))
+        kotlin.test.assertFalse(PlanDeFeu.dansContour(1.5, 2.0, l))
+        kotlin.test.assertFalse(PlanDeFeu.dansContour(5.0, 0.5, l))
+        kotlin.test.assertFalse(PlanDeFeu.dansContour(0.5, 0.5, l.take(2)))
+    }
+
+    @Test
+    fun couleurs() {
+        assertEquals(0xFFE53935.toInt(), PlanDeFeu.couleurRvb("#E53935"))
+        assertEquals(0xFF00ACC1.toInt(), PlanDeFeu.couleurRvb("00acc1"))
+        assertNull(PlanDeFeu.couleurRvb(""))
+        assertNull(PlanDeFeu.couleurRvb("#12345"))
+        assertNull(PlanDeFeu.couleurRvb("#GGGGGG"))
+        PlanDeFeu.COULEURS.forEach { kotlin.test.assertNotNull(PlanDeFeu.couleurRvb(it)) }
+    }
 }

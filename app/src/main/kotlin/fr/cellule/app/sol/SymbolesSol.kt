@@ -6,6 +6,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import fr.cellule.core.ElementSol
+import fr.cellule.core.PlanDeFeu
 import fr.cellule.core.Projecteur
 import fr.cellule.core.SourceLampe
 import fr.cellule.core.SymboleProjecteur
@@ -27,7 +28,8 @@ object SymbolesSol {
         null -> Couleurs.PROJECTEUR
     }
 
-    fun couleur(e: ElementSol, modele: Projecteur?): Int = couleur(SymbolesPlan.source(e, modele))
+    /** La couleur choisie pour cet élément, sinon celle de sa source. */
+    fun couleur(e: ElementSol, modele: Projecteur?): Int = PlanDeFeu.couleurRvb(e.couleur) ?: couleur(SymbolesPlan.source(e, modele))
 
     /** La demi-largeur de chaque symbole, en unités de [dessiner] : pour le dessiner à sa taille réelle. */
     fun etendue(s: SymboleProjecteur): Float = when (s) {

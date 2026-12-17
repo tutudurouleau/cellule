@@ -330,7 +330,8 @@ object DessinSol {
 
     private fun element(c: Canvas, e: ElementSol, vue: VueSol, o: OptionsDessin) {
         val k = vue.echelle
-        val encre = pal.encre
+        /* Une couleur choisie remplace l'encre : un rôle, un groupe, une équipe se reconnaissent d'un coup d'œil. */
+        val encre = PlanDeFeu.couleurRvb(e.couleur) ?: pal.encre
         val fin = maxOf(1.5f, o.texte * 0.06f)
         c.save()
         c.translate(vue.sx(e.x), vue.sy(e.y))

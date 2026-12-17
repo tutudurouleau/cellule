@@ -90,7 +90,7 @@ data class Presence(
     val doc: String?,
     /** Les clés des entrées qu'il a sélectionnées dans ce document. */
     val selection: List<String>,
-    /** Ce qu'il regarde : centre x, centre y, échelle (pixels par mètre) ; vide si rien. */
+    /** Ce qu'il regarde : centre x, centre y et largeur visible, en mètres ; vide si rien. */
     val vue: List<Double>,
     val activite: String,
     /** Les appareils auxquels il est relié directement. */

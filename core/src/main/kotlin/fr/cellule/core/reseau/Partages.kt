@@ -110,6 +110,29 @@ object PlanPartage {
         return r
     }
 
+    /**
+     * Ce que j'ai changé depuis [base] (le plan tel qu'envoyé ou reçu en
+     * dernier) : champ par champ, rien de plus. Un champ que je n'ai pas
+     * touché n'est jamais renvoyé, même si un autre l'a changé entre-temps et
+     * que je ne l'ai pas encore reçu : sa modification reste. Sans base, tout
+     * part.
+     */
+    fun changementsDepuis(base: PlanSol?, plan: PlanSol): Map<String, Map<String, Json>?> {
+        if (base == null) return changements(plan, null)
+        val r = LinkedHashMap<String, Map<String, Json>?>()
+        fun ecart(cle: String, avant: Map<String, Json>?, apres: Map<String, Json>) {
+            val d = if (avant == null) apres else apres.filter { (k, v) -> avant[k] != v }
+            if (d.isNotEmpty()) r[cle] = d
+        }
+        if (base.nom != plan.nom) r[Document.META] = mapOf("genre" to texte(GENRE), "titre" to texte(plan.nom))
+        ecart(PROPRIETES, champsPlan(base), champsPlan(plan))
+        val avant = base.elements.associateBy { it.identifiant }
+        plan.elements.forEach { e -> ecart(cleElement(e.identifiant), avant[e.identifiant]?.let { champsElement(it) }, champsElement(e)) }
+        val restants = plan.elements.mapTo(HashSet()) { it.identifiant }
+        base.elements.forEach { if (it.identifiant !in restants) r[cleElement(it.identifiant)] = null }
+        return r
+    }
+
     /** Le plan tel que le document le décrit, sur la base d'un plan local (identifiant, jour, affichage). */
     fun plan(doc: Document, base: PlanSol): PlanSol {
         val props = doc.entree(PROPRIETES)?.valeurs() ?: emptyMap()
@@ -123,6 +146,7 @@ object PlanPartage {
     /** Applique au plan affiché les seules entrées qui viennent de changer : le reste ne bouge pas. */
     fun appliquer(plan: PlanSol, doc: Document, cles: Set<String>): PlanSol {
         var p = plan
+        if (Document.META in cles) doc.titre.takeIf { it.isNotBlank() }?.let { p = p.copy(nom = it) }
         if (PROPRIETES in cles) doc.entree(PROPRIETES)?.let { p = appliquerProprietes(p, it.valeurs()) }
         val els = p.elements.toMutableList()
         for (cle in cles) {

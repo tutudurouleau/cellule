@@ -69,6 +69,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -99,6 +100,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
@@ -149,6 +152,9 @@ import fr.cellule.core.Unites
 import fr.cellule.core.nombreCourt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import fr.cellule.app.projet.Reseau
+import fr.cellule.core.reseau.Document
+import fr.cellule.core.reseau.PlanPartage
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
@@ -234,9 +240,16 @@ private fun zoomer(v: VueSol, facteur: Float, centre: Offset, glisse: Offset): V
     return VueSol(e, centre.x - (centre.x - v.origineX) * f + glisse.x, centre.y - (centre.y - v.origineY) * f + glisse.y)
 }
 
+/*
+ * L'identifiant d'un élément neuf : l'heure en millièmes de milliseconde, plus
+ * un tirage. Deux téléphones du projet qui posent un projecteur au même
+ * instant ne se marchent pas dessus. Reste sous 2^53 : l'éditeur PC le lit.
+ */
+private fun nouvelId(): Long = System.currentTimeMillis() * 1000 + kotlin.random.Random.nextInt(1000)
+
 /** Un élément neuf, au centre de la vue, avec des dimensions de départ raisonnables. */
 private fun nouvelElement(type: TypeElement, plan: PlanSol, x: Double, y: Double, reglages: Reglages): ElementSol {
-    val id = System.currentTimeMillis()
+    val id = nouvelId()
     val base = ElementSol(id, type, x, y)
     return when (type) {
         TypeElement.CAMERA -> {
@@ -327,7 +340,15 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
     var dernierAngle by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var guideX by remember { mutableStateOf<Double?>(null) }
     var guideY by remember { mutableStateOf<Double?>(null) }
-    var lasso by remember { mutableStateOf<android.graphics.RectF?>(null) }
+    /* Le lasso libre : le trait du doigt, en pixels. */
+    var lasso by remember { mutableStateOf<List<Offset>?>(null) }
+    /* Les réglages communs d'une sélection multiple. */
+    var reglagesGroupe by remember { mutableStateOf(false) }
+    LaunchedEffect(groupe.size > 1) { if (groupe.size <= 1) reglagesGroupe = false }
+    /* La cellule en direct : ce que le projecteur choisi donne aux comédiens, avec le réglage de la caméra. */
+    val reglageCamera = remember(reglages.cineCadence, reglages.cineAngle, reglages.cineEi, reglages.cineNd, reglages.cineFiltres) {
+        reglageTournage(reglages, FiltresJson.lire(reglages.cineFiltres))
+    }
     val vibration = LocalHapticFeedback.current
     val palette = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) PaletteSol.SOMBRE else PaletteSol.CLAIRE
     var versionTuiles by remember { mutableIntStateOf(0) }
@@ -387,7 +408,7 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
         }
     }
     val dupliquer: () -> Unit = {
-        val base = System.currentTimeMillis()
+        val base = nouvelId()
         var numero = PlanDeFeu.prochainNumero(plan)
         val copies = cibles().mapIndexed { i, e ->
             e.copy(identifiant = base + i, x = e.x + 0.5, y = e.y + 0.5, numero = if (e.type == TypeElement.PROJECTEUR) numero++ else null)
@@ -419,6 +440,51 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
         vue?.let { v -> vue = zoomer(v, f, Offset(taille.width / 2f, taille.height / 2f), Offset.Zero) }
     }
 
+    /* ── Le plan partagé au projet ─────────────────────────────────────── */
+    val docPartage = remember(id, Reseau.versionLiens, Reseau.actif) { Reseau.docDuPlan(id) }
+    /* Ceux qui ont ce plan ouvert en ce moment, et celui qu'on suit. */
+    val autres = if (docPartage == null) emptyList() else Reseau.presences.filter { it.doc == docPartage }
+    var suivi by remember { mutableStateOf<String?>(null) }
+    var menuPresents by remember { mutableStateOf(false) }
+    /* Ce que je fais part presque tout de suite : on se voit bouger en direct. */
+    LaunchedEffect(plan, docPartage) {
+        if (docPartage == null) return@LaunchedEffect
+        delay(80)
+        Reseau.publierPlan(plan)
+    }
+    /* Ce que font les autres arrive ici, dans le même instant que dans mes plans : rien de ce que je fais n'est perdu. */
+    DisposableEffect(id) {
+        val f: (Document, Set<String>) -> Unit = { doc, cles ->
+            val p = PlanPartage.appliquer(plan, doc, cles)
+            plan = p
+            /* Annuler ne défait que mes gestes, jamais ceux des autres. */
+            historique = historique.appliquerPartout { PlanPartage.appliquer(it, doc, cles) }
+            selection = selection?.takeIf { p.element(it) != null }
+            groupe = groupe.filter { p.element(it) != null }.toSet()
+            if (selection?.let { PlanPartage.cleElement(it) in cles } == true) version++
+        }
+        Reseau.ecouterPlan(id, f)
+        onDispose { Reseau.oublierPlan(id, f) }
+    }
+    /* Ma présence : ce que j'ai choisi, et ce que je regarde (centre et largeur, en mètres). */
+    LaunchedEffect(docPartage, selection, groupe, vue, taille) {
+        if (docPartage == null) return@LaunchedEffect
+        delay(120)
+        val v = vue
+        val regard = if (v != null && taille.width > 0) listOf(v.versPlanX(taille.width / 2f), v.versPlanY(taille.height / 2f), taille.width / v.echelle.toDouble()) else emptyList()
+        Reseau.presencePlan(id, if (groupe.isNotEmpty()) groupe else setOfNotNull(selection), regard)
+    }
+    DisposableEffect(id) { onDispose { Reseau.presencePlan(null, emptyList(), emptyList()) } }
+    /* Suivre quelqu'un : ma vue prend la sienne, à la largeur de mon écran. */
+    val regardSuivi = autres.firstOrNull { it.appareil == suivi }?.vue
+    LaunchedEffect(regardSuivi, taille) {
+        val r = regardSuivi ?: return@LaunchedEffect
+        if (r.size < 3 || r[2] <= 0.0 || taille.width == 0) return@LaunchedEffect
+        val e = (taille.width / r[2]).toFloat().coerceIn(6f, 800f)
+        vue = VueSol(e, (taille.width / 2f - r[0] * e).toFloat(), (taille.height / 2f - r[1] * e).toFloat())
+    }
+    val peinture = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
+
     /* Le fond de carte : les tuiles manquantes se chargent hors du fil principal. */
     LaunchedEffect(plan.carte, plan.latitude, plan.longitude, plan.nordDeg, vue, taille) {
         val v = vue ?: return@LaunchedEffect
@@ -445,6 +511,7 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                     dernierAngle = null
                 }
                 reglagesOuverts && selection != null -> reglagesOuverts = false
+                reglagesGroupe && groupe.size > 1 -> reglagesGroupe = false
                 panneau != null -> panneau = null
                 selection != null || groupe.isNotEmpty() -> {
                     selection = null
@@ -475,6 +542,39 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).clickable { renommer = true }.padding(horizontal = 6.dp, vertical = 10.dp)
                     )
+                    if (docPartage != null) {
+                        Box {
+                            Row(
+                                Modifier.clip(RoundedCornerShape(50)).clickable { menuPresents = true }.padding(horizontal = 8.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy((-3).dp)
+                            ) {
+                                if (autres.isEmpty()) Box(Modifier.size(12.dp).border(1.5.dp, MaterialTheme.colorScheme.outline, CircleShape))
+                                autres.take(4).forEach { p ->
+                                    Box(
+                                        Modifier.size(14.dp).clip(CircleShape).background(Color(p.couleur))
+                                            .border(if (p.appareil == suivi) 2.dp else 1.dp, MaterialTheme.colorScheme.background, CircleShape)
+                                    )
+                                }
+                            }
+                            DropdownMenu(expanded = menuPresents, onDismissRequest = { menuPresents = false }) {
+                                if (autres.isEmpty()) DropdownMenuItem(
+                                    text = { Text("Partagé au projet « ${Reseau.nomProjet} ». Personne d'autre sur ce plan pour l'instant.", style = Detail) },
+                                    onClick = { menuPresents = false }
+                                )
+                                autres.forEach { p ->
+                                    DropdownMenuItem(
+                                        text = { Text(if (p.appareil == suivi) "Ne plus suivre ${p.nom}" else "Suivre ${p.nom}", style = Corps) },
+                                        leadingIcon = { Box(Modifier.size(12.dp).clip(CircleShape).background(Color(p.couleur))) },
+                                        onClick = {
+                                            suivi = if (p.appareil == suivi) null else p.appareil
+                                            menuPresents = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
                     BoutonIconeSol(IconeAnnulerSol, "Annuler", actif = historique.peutAnnuler(plan), surClic = annuler)
                     BoutonIconeSol(IconeRetablirSol, "Rétablir", actif = historique.peutRefaire, surClic = refaire)
                     Box {
@@ -500,6 +600,17 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                 menu = false
                                 feuille = FeuilleSol.ENVOI
                             })
+                            if (Reseau.actif != null) {
+                                if (docPartage == null) DropdownMenuItem(text = { Text("Partager au projet « ${Reseau.nomProjet} »", style = Corps) }, onClick = {
+                                    menu = false
+                                    Reseau.partagerPlan(plan)
+                                })
+                                else DropdownMenuItem(text = { Text("Ne plus partager (les autres le gardent)", style = Corps) }, onClick = {
+                                    menu = false
+                                    suivi = null
+                                    Reseau.detacherPlan(plan.identifiant)
+                                })
+                            }
                             DropdownMenuItem(text = { Text("Supprimer le plan", style = Corps, color = MaterialTheme.colorScheme.error) }, onClick = {
                                 menu = false
                                 supprimer = true
@@ -604,7 +715,7 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                                     }
                                                     if (d != null && hypot(x - d.first, y - d.second) > 0.05) {
                                                         val mur = ElementSol(
-                                                            maintenant, TypeElement.MUR, (d.first + x) / 2, (d.second + y) / 2,
+                                                            nouvelId(), TypeElement.MUR, (d.first + x) / 2, (d.second + y) / 2,
                                                             rotation = Boussole.normaliser(Math.toDegrees(atan2(y - d.second, x - d.first))),
                                                             largeur = hypot(x - d.first, y - d.second), profondeur = 0.15
                                                         )
@@ -663,6 +774,7 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                                 vue = zoomer(v, evenement.calculateZoom(), evenement.calculateCentroid(), evenement.calculatePan())
                                                 mode = 0
                                                 lasso = null
+                                                suivi = null
                                             } else if (appuyes.size == 1) {
                                                 val doigt = appuyes[0]
                                                 val d = doigt.positionChange()
@@ -742,19 +854,28 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                                                 } ?: e
                                                             })
                                                         }
-                                                        4 -> lasso = android.graphics.RectF(
-                                                            minOf(bas.x, doigt.position.x), minOf(bas.y, doigt.position.y),
-                                                            maxOf(bas.x, doigt.position.x), maxOf(bas.y, doigt.position.y)
-                                                        )
-                                                        else -> vue = v.copy(origineX = v.origineX + d.x, origineY = v.origineY + d.y)
+                                                        4 -> {
+                                                            /* Le lasso suit le doigt, à main levée. */
+                                                            val trait = lasso ?: listOf(bas)
+                                                            if ((trait.last() - doigt.position).getDistance() > 6f) lasso = trait + doigt.position
+                                                        }
+                                                        else -> {
+                                                            vue = v.copy(origineX = v.origineX + d.x, origineY = v.origineY + d.y)
+                                                            suivi = null
+                                                        }
                                                     }
                                                 }
                                             }
                                             evenement.changes.forEach { if (it.positionChanged()) it.consume() }
                                         } while (evenement.changes.any { it.pressed })
-                                        lasso?.let { r ->
+                                        lasso?.let { trait ->
                                             val v = vue ?: v0
-                                            choisir(PlanDeFeu.saisissables(plan).filter { r.contains(v.sx(it.x), v.sy(it.y)) }.map { it.identifiant })
+                                            val contour = trait.map { it.x.toDouble() to it.y.toDouble() }
+                                            if (contour.size >= 3) choisir(
+                                                PlanDeFeu.saisissables(plan)
+                                                    .filter { PlanDeFeu.dansContour(v.sx(it.x).toDouble(), v.sy(it.y).toDouble(), contour) }
+                                                    .map { it.identifiant }
+                                            )
                                         }
                                         lasso = null
                                         guideX = null
@@ -777,7 +898,6 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                             palette = palette,
                                             guideX = guideX,
                                             guideY = guideY,
-                                            lasso = lasso,
                                             cotes = traceMur,
                                             texte = taillePolice,
                                             metres = metres,
@@ -802,6 +922,38 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                     drawCircle(couleurRegle.copy(alpha = 0.35f), radius = a[2], center = Offset(a[0], a[1]), style = Stroke(width = 2f))
                                     drawCircle(couleurRegle, radius = 13f, center = Offset(a[0] + a[2], a[1]))
                                 }
+                                lasso?.let { trait ->
+                                    if (trait.size >= 2) {
+                                        val chemin = androidx.compose.ui.graphics.Path().apply {
+                                            moveTo(trait[0].x, trait[0].y)
+                                            trait.drop(1).forEach { lineTo(it.x, it.y) }
+                                            close()
+                                        }
+                                        drawPath(chemin, couleurRegle.copy(alpha = 0.10f))
+                                        drawPath(chemin, couleurRegle, style = Stroke(width = 2.5f, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(14f, 10f))))
+                                    }
+                                }
+                                /* Ce que les autres ont choisi : un anneau à leur couleur, leur nom au-dessus. */
+                                autres.forEach { p ->
+                                    val leurs = p.selection.mapNotNull { k -> PlanPartage.idElement(k)?.let { plan.element(it) } }
+                                    if (leurs.isEmpty()) return@forEach
+                                    val c = Color(p.couleur)
+                                    leurs.forEach { e ->
+                                        drawCircle(
+                                            c, radius = DessinSol.rayonSelection(e, v, taillePolice, plan.symbolesEchelle) + 7f,
+                                            center = Offset(v.sx(e.x), v.sy(e.y)), style = Stroke(width = 3.5f)
+                                        )
+                                    }
+                                    val haut = leurs.minBy { v.sy(it.y) }
+                                    val tx = v.sx(haut.x)
+                                    val ty = v.sy(haut.y) - DessinSol.rayonSelection(haut, v, taillePolice, plan.symbolesEchelle) - 14f
+                                    peinture.textSize = taillePolice * 0.78f
+                                    val l = peinture.measureText(p.nom)
+                                    val hTexte = peinture.textSize
+                                    drawRoundRect(c, topLeft = Offset(tx - l / 2 - 10f, ty - hTexte - 6f), size = androidx.compose.ui.geometry.Size(l + 20f, hTexte + 14f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(hTexte))
+                                    peinture.color = if (c.luminance() > 0.5f) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+                                    drawContext.canvas.nativeCanvas.drawText(p.nom, tx - l / 2, ty, peinture)
+                                }
                             }
                             val ap = aPoser
                             val consigne: Pair<String, String>? = when {
@@ -815,6 +967,7 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                 } to "Fermer"
                                 traceMur -> (if (dernierAngle == null) "Mur : touche le premier angle" else "Touche l'angle suivant") to "Terminer"
                                 ap != null -> ("Touche l'endroit où poser : " + ap.nom) to "Annuler"
+                                suivi != null -> ("Tu suis " + (autres.firstOrNull { it.appareil == suivi }?.nom ?: "quelqu'un qui est parti")) to "Arrêter"
                                 else -> null
                             }
                             if (consigne != null) {
@@ -840,6 +993,7 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                                 traceMur = false
                                                 dernierAngle = null
                                                 aPoser = null
+                                                suivi = null
                                             }
                                             .padding(horizontal = 10.dp, vertical = 8.dp)
                                     )
@@ -848,14 +1002,15 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                             /* « Tout voir », à portée de pouce ; le zoom se fait à deux doigts. */
                             Box(Modifier.align(Alignment.TopEnd).padding(top = 64.dp, end = 10.dp)) {
                                 BoutonRondSol(IconeToutVoirSol, "Tout voir") {
+                                    suivi = null
                                     vue = VueSol.ajustee(plan, taille.width.toFloat(), taille.height.toFloat(), 40f)
                                 }
                             }
                             /* La barre flottante de l'élément choisi : au-dessus de lui, cachée pendant le geste. */
                             val vb = vue
                             val visees = cibles()
-                            if (vb != null && visees.isNotEmpty() && !geste && deplacer == null && !reglagesOuverts) {
-                                val nombre = if (visees.size == 1) 4 else 3
+                            if (vb != null && visees.isNotEmpty() && !geste && deplacer == null && !reglagesOuverts && !(reglagesGroupe && visees.size > 1)) {
+                                val nombre = 4
                                 val largeurBarre = with(densite) { (44 * nombre + 8).dp.toPx() }
                                 val hauteurBarre = with(densite) { 44.dp.toPx() }
                                 val marge = with(densite) { 14.dp.toPx() }
@@ -875,7 +1030,43 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                     BoutonIconeSol(IconeDupliquerSol, "Dupliquer", surClic = dupliquer)
                                     BoutonIconeSol(IconeTournerSol, "Tourner de 90°", surClic = tourner90)
                                     if (visees.size == 1) BoutonIconeSol(IconeReglagesSol, "Réglages") { reglagesOuverts = true }
+                                    else BoutonIconeSol(IconeReglagesSol, "Réglages du groupe") { reglagesGroupe = true }
                                     BoutonIconeSol(IconeSupprimerSol, "Supprimer", surClic = supprimerChoisis)
+                                }
+                            }
+                            /* La cellule en direct : le projecteur choisi, ce qu'il donne à chaque comédien. Se relit pendant qu'on le déplace. */
+                            val projoChoisi = if (reglagesOuverts || groupe.isNotEmpty()) null
+                            else selection?.let { plan.element(it) }?.takeIf { it.type == TypeElement.PROJECTEUR }
+                            if (vb != null && projoChoisi != null) {
+                                plan.elements.filter { it.type == TypeElement.COMEDIEN }.forEach { s ->
+                                    val a = Sol.apports(plan, s) { MonMateriel.projecteur(it) }.firstOrNull { it.projecteur.identifiant == projoChoisi.identifiant }
+                                        ?: return@forEach
+                                    val lux = a.lux ?: 0.0
+                                    val texte = when {
+                                        !a.dansFaisceau -> "hors du faisceau"
+                                        a.lux == null || lux <= 0.0 -> return@forEach
+                                        else -> {
+                                            val l: Double = lux
+                                            Tournage.tStopLePlusProche(Tournage.ouvertureExacte(Eclairage.ev100(l), reglageCamera)).libelle + " · " +
+                                                (if (reglages.lumiereLux) nombreCourt(l, 0) + " lx" else nombreCourt(Unites.fc(l), 1) + " fc")
+                                        }
+                                    }
+                                    val cx = vb.sx(s.x)
+                                    val cy = vb.sy(s.y) + DessinSol.rayonSelection(s, vb, taillePolice, plan.symbolesEchelle) + 8f
+                                    Text(
+                                        texte,
+                                        style = Detail.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (a.dansFaisceau) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        modifier = Modifier
+                                            .layout { m, c ->
+                                                val pl = m.measure(c.copy(minWidth = 0, minHeight = 0))
+                                                layout(pl.width, pl.height) { pl.place((cx - pl.width / 2f).roundToInt(), cy.roundToInt()) }
+                                            }
+                                            .clip(RoundedCornerShape(50))
+                                            .background(if (a.dansFaisceau) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh)
+                                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
                                 }
                             }
                             /* L'élément qu'on glisse depuis la palette, un peu au-dessus du doigt. */
@@ -893,7 +1084,8 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                         /* ── En bas (ou à droite en paysage) : outils, ou l'inspecteur ─ */
                         val e = if (reglagesOuverts) selection?.let { plan.element(it) } else null
                         val aDeplacer = deplacer?.let { plan.element(it) }?.takeIf { it.type == TypeElement.PROJECTEUR }
-                        val panneauOuvert = aDeplacer != null || e != null || panneau != null
+                        val duGroupe = if (reglagesGroupe && groupe.size > 1 && e == null && aDeplacer == null) plan.elements.filter { it.identifiant in groupe } else emptyList()
+                        val panneauOuvert = aDeplacer != null || e != null || panneau != null || duGroupe.isNotEmpty()
                         val contenuPanneau: @Composable ColumnScope.() -> Unit = {
                             when {
                                 aDeplacer != null -> {
@@ -917,7 +1109,7 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                         e, plan, metres, reglages, version,
                                         surChangement = { plan = plan.remplacer(it) },
                                         surDupliquer = {
-                                            val copie = e.copy(identifiant = System.currentTimeMillis(), x = e.x + 0.5, y = e.y + 0.5, numero = if (e.type == TypeElement.PROJECTEUR) PlanDeFeu.prochainNumero(plan) else null)
+                                            val copie = e.copy(identifiant = nouvelId(), x = e.x + 0.5, y = e.y + 0.5, numero = if (e.type == TypeElement.PROJECTEUR) PlanDeFeu.prochainNumero(plan) else null)
                                             plan = plan.copy(elements = plan.elements + copie)
                                             selection = copie.identifiant
                                         },
@@ -925,7 +1117,7 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                             val (dx, dy) = Sol.direction(e.rotation)
                                             val autres = plan.elements.filter { it.type == e.type && it.nom.trim() == e.nom.trim() }
                                             val suivante = e.copy(
-                                                identifiant = System.currentTimeMillis(),
+                                                identifiant = nouvelId(),
                                                 x = e.x + dx * 1.0, y = e.y + dy * 1.0,
                                                 etape = (autres.maxOfOrNull { it.etape } ?: e.etape) + 1
                                             )
@@ -943,6 +1135,11 @@ fun EditeurPlanSol(id: Long, reglages: Reglages, cinema: DepotCinema, onFermer: 
                                         },
                                         surFini = { reglagesOuverts = false }
                                     )
+                                }
+                                duGroupe.isNotEmpty() -> {
+                                    PanneauGroupe(duGroupe, metres, fermer = { reglagesGroupe = false }) { f ->
+                                        plan = plan.copy(elements = plan.elements.map { if (it.identifiant in groupe) f(it) else it })
+                                    }
                                 }
                                 panneau == PanneauSol.AJOUTER -> {
                                     GrilleAjouter(
@@ -1399,6 +1596,111 @@ private fun ColumnScope.Inspecteur(
         "Position" -> ReglagesPosition(e, metres, version, surChangement)
         "Réglages" -> ReglagesType(e, metres, reglages, surChangement)
         else -> LumiereDuProjecteur(plan, e, reglages) { sujet -> surCalculer(sujet) }
+    }
+    RangeeCouleurs(e.couleur) { surChangement(e.copy(couleur = it)) }
+}
+
+/** Les couleurs d'un élément : « A » rend celle de son type. [valeur] null : la sélection en mélange plusieurs. */
+@Composable
+private fun ColumnScope.RangeeCouleurs(valeur: String?, surChoix: (String) -> Unit) {
+    Spacer(Modifier.height(Interligne))
+    Text("Couleur sur le plan", style = Detail, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Spacer(Modifier.height(6.dp))
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val auto = valeur != null && valeur.isBlank()
+        Box(
+            Modifier.size(32.dp).clip(CircleShape)
+                .border(if (auto) 2.5.dp else 1.dp, if (auto) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, CircleShape)
+                .clickable { surChoix("") },
+            contentAlignment = Alignment.Center
+        ) { Text("A", style = Detail, color = MaterialTheme.colorScheme.onSurface) }
+        PlanDeFeu.COULEURS.forEach { c ->
+            val choisie = valeur != null && valeur.equals(c, ignoreCase = true)
+            Box(
+                Modifier.size(32.dp).clip(CircleShape).background(Color(PlanDeFeu.couleurRvb(c) ?: 0))
+                    .border(if (choisie) 3.dp else 0.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                    .clickable { surChoix(c) }
+            )
+        }
+    }
+}
+
+/** La valeur commune à tous, ou null s'ils diffèrent. */
+private fun <T> commune(elements: List<ElementSol>, f: (ElementSol) -> T): T? = elements.map(f).distinct().singleOrNull()
+
+/** Les réglages d'une sélection multiple : ce qu'on change s'applique à tous. */
+@Composable
+private fun ColumnScope.PanneauGroupe(elements: List<ElementSol>, metres: Boolean, fermer: () -> Unit, surChangement: ((ElementSol) -> ElementSol) -> Unit) {
+    val cle = elements.map { it.identifiant }.toSet()
+    val projos = elements.filter { it.type == TypeElement.PROJECTEUR }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("${elements.size} éléments", style = TitreCarte, color = MaterialTheme.colorScheme.onSurface)
+            Text(
+                elements.groupingBy { it.type }.eachCount().entries.joinToString(" · ") { (t, n) -> t.libelle + " ×" + n },
+                style = Detail, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2
+            )
+        }
+        BoutonPlat("OK", accent = true, surClic = fermer)
+    }
+    Spacer(Modifier.height(6.dp))
+    Text("Ce que tu changes ici s'applique à tout le groupe.", style = Detail, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    RangeeCouleurs(commune(elements) { it.couleur }) { c -> surChangement { it.copy(couleur = c) } }
+
+    /* Aligner, répartir : les positions se calculent sur le groupe entier, puis s'appliquent. */
+    fun placer(f: (List<ElementSol>) -> Map<Long, Pair<Double, Double>>) {
+        val pos = f(elements)
+        surChangement { e -> pos[e.identifiant]?.let { (x, y) -> e.copy(x = x, y = y) } ?: e }
+    }
+    Spacer(Modifier.height(Interligne))
+    Text("Placer", style = Detail, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Spacer(Modifier.height(6.dp))
+    LigneBoutons {
+        BoutonPlat("Aligner ↔", modifier = Modifier.weight(1f)) {
+            placer { l -> val y = l.map { it.y }.average(); l.associate { it.identifiant to (it.x to y) } }
+        }
+        BoutonPlat("Aligner ↕", modifier = Modifier.weight(1f)) {
+            placer { l -> val x = l.map { it.x }.average(); l.associate { it.identifiant to (x to it.y) } }
+        }
+        BoutonPlat("Répartir", modifier = Modifier.weight(1f)) {
+            placer { l ->
+                /* Le long de leur plus grande étendue, à pas égal entre les deux extrêmes. */
+                val enX = (l.maxOf { it.x } - l.minOf { it.x }) >= (l.maxOf { it.y } - l.minOf { it.y })
+                val tries = l.sortedBy { if (enX) it.x else it.y }
+                val a = tries.first()
+                val b = tries.last()
+                val n = (tries.size - 1).coerceAtLeast(1)
+                tries.mapIndexed { i, e -> e.identifiant to (a.x + (b.x - a.x) * i / n to a.y + (b.y - a.y) * i / n) }.toMap()
+            }
+        }
+    }
+
+    if (projos.isNotEmpty()) {
+        Spacer(Modifier.height(Interligne))
+        Text(if (projos.size == 1) "Le projecteur" else "Les ${projos.size} projecteurs", style = Detail, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(6.dp))
+        val gelCommune = commune(projos) { it.gelatine }
+        var gel by remember(cle) { mutableStateOf(gelCommune ?: "") }
+        Champ(gel, "Gélatine", Modifier.fillMaxWidth(), indication = if (gelCommune == null) "différentes : tape pour toutes les changer" else "1/2 CTO, 216…") {
+            gel = it
+            surChangement { e -> if (e.type == TypeElement.PROJECTEUR) e.copy(gelatine = it.trim()) else e }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(Interligne)) {
+            val circuitCommun = commune(projos) { it.circuit }
+            var circuit by remember(cle) { mutableStateOf(circuitCommun ?: "") }
+            Champ(circuit, "Circuit", Modifier.weight(1f), indication = if (circuitCommun == null) "différents" else "A, B…") {
+                circuit = it
+                surChangement { e -> if (e.type == TypeElement.PROJECTEUR) e.copy(circuit = it.trim().uppercase()) else e }
+            }
+            ChampLongueur(commune(projos) { it.hauteur }, "Hauteur", metres, cle, Modifier.weight(1f)) { h ->
+                if (h != null) surChangement { e -> if (e.type == TypeElement.PROJECTEUR) e.copy(hauteur = h) else e }
+            }
+        }
     }
 }
 
