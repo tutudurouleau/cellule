@@ -24,7 +24,6 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.ParcelUuid
 import fr.cellule.core.reseau.Canal
-import fr.cellule.core.reseau.Empreintes
 import fr.cellule.core.reseau.jvm.Branchement
 import fr.cellule.core.reseau.jvm.MoteurReseau
 import java.util.UUID
@@ -416,17 +415,7 @@ class Bluetooth(
         val TX: UUID = UUID.fromString("c3e1a002-6b2d-4c4e-9f6a-5e11c0e11a01")
         val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
-        /** L'identifiant annoncé : tiré de celui du projet, pour ne trouver que les siens. */
-        fun uuidDuProjet(projetId: String): UUID {
-            val o = Empreintes.sha256("cellule-ble:$projetId")
-            var hi = 0L
-            var lo = 0L
-            for (k in 0 until 8) hi = (hi shl 8) or (o[k].toLong() and 0xff)
-            for (k in 8 until 16) lo = (lo shl 8) or (o[k].toLong() and 0xff)
-            /* Version 4 et variante RFC 4122, pour une forme d'UUID valable partout. */
-            hi = (hi and -0xf001L) or 0x4000L
-            lo = (lo and 0x3fffffffffffffffL) or Long.MIN_VALUE
-            return UUID(hi, lo)
-        }
+        /** L'identifiant annoncé : tiré de celui du projet, pour ne trouver que les siens (voir docs/v6/PROTOCOLE.md). */
+        fun uuidDuProjet(projetId: String): UUID = UUID.fromString(fr.cellule.core.reseau.Projet.uuidBluetooth(projetId))
     }
 }

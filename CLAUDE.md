@@ -3,16 +3,19 @@
 Appli Android de photo et de cinéma pour un étudiant en cinéma (prépa Louis-Lumière),
 qui teste sur son téléphone.
 
-- **Où on en est** : **v5.7.2** : modules photo du téléphone — `core/ModulesCamera.kt`
-  (`ModuleCamera`, `ranger`, testé) ; « Auto » = caméra logique avec zoom, objectifs
-  physiques imposés par `Camera2Interop.Extender.setPhysicalCameraId` (pas de zoom, champ
-  et exposition lus sur l'objectif), repli sans capture puis vers la principale si refus ;
-  `ChoixModules` + `DiagnosticCameras` (ecrans/ModulesTelephone.kt : liste système, objectifs,
-  numéros non listés 0-20, 60-63, 100-103). Diagnostic de l'utilisateur (Xiaomi) :
-  modules secondaires indisponibles, dossier clos (le zoom reste). **Prochaine grande
-  étape : v6**, le réseau du projet (plans de feu à plusieurs en direct, maillage sur le
-  plateau, repérages et dossiers partagés, la cellule physique et la montre de
-  l'utilisateur), puis **v7 = DMX** (`docs/v6/PLAN-V6.md`, à valider avant de coder). Avant, **v5.7.1** : cadrage et focales fiabilisés (`ChampTelephone` dans
+- **Où on en est** : **V6.0** = le réseau du projet (tout ce qui relie les appareils ;
+  les petites suites restent en 6.x ; **V7 = DMX** ; **V8 = assistant d'étalonnage**).
+  Plan et état : `docs/v6/PLAN-V6.md` ; protocole à l'octet près (pour l'iPhone) :
+  `docs/v6/PROTOCOLE.md`, valeurs vérifiées par `VecteursProtocoleTest`. Moteur en Kotlin
+  pur dans `core/reseau` (documents / entrées / champs, horloges hybrides, fusion champ
+  par champ, relais 8 sauts, rattrapage par empreintes, AES-GCM). Tuyaux sans service
+  Google : Wi-Fi local (mDNS `_cellule._tcp` + TCP) et Bluetooth GATT, dans
+  `app/.../projet/` ; onglet Projet (Plateau, Plans, Dossiers, Fil). Éditeur du plan :
+  direct à 80 ms, sélections des autres, « Suivre », lasso libre, couleurs, réglages de
+  groupe, cellule en direct. Bluetooth et échanges à plusieurs : pas encore essayés sur
+  de vrais téléphones. Le matériel (cellule physique, montre) : autres sessions.
+  Avant, **v5.7.2** : modules photo du téléphone (`core/ModulesCamera.kt`) ; sur le Xiaomi
+  de l'utilisateur, modules secondaires indisponibles, dossier clos. Avant, **v5.7.1** : cadrage et focales fiabilisés (`ChampTelephone` dans
   `core/Focales.kt`, testé) — le zoom se lit dans CONTROL_ZOOM_RATIO (Android 11+, le
   recadrage reste plein), focale prise au zoom 1, zone active du capteur et non matrice
   entière, ratio choisi découpé dans le sens de l'écran, orientation suivie

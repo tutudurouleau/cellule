@@ -91,6 +91,18 @@ class Projet(
         fun idDepuisCle(cle: ByteArray): String =
             Empreintes.hex(Empreintes.sha256("cellule-projet:".encodeToByteArray() + cle).copyOf(8))
 
+        /**
+         * L'UUID que les téléphones du projet annoncent en Bluetooth : tiré de
+         * l'identifiant public, mis en forme d'UUID version 4 pour passer partout.
+         */
+        fun uuidBluetooth(idPublic: String): String {
+            val o = Empreintes.sha256("cellule-ble:$idPublic").copyOf(16)
+            o[6] = ((o[6].toInt() and 0x0F) or 0x40).toByte()
+            o[8] = ((o[8].toInt() and 0x3F) or 0x80).toByte()
+            val h = Empreintes.hex(o)
+            return h.substring(0, 8) + "-" + h.substring(8, 12) + "-" + h.substring(12, 16) + "-" + h.substring(16, 20) + "-" + h.substring(20, 32)
+        }
+
         /** Relit un projet enregistré ; null si le texte n'en est pas un. */
         fun depuis(j: Json?, moi: String): Projet? {
             val o = j as? Json.Objet ?: return null

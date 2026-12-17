@@ -96,7 +96,11 @@ Tout est sous `app/src/main/kotlin/fr/cellule/app/` sauf mention contraire.
 | `ecrans/EditeurSol.kt` (≈ 1 030 l.) | L'éditeur du plan au sol (détail en §7) |
 | `sol/DessinSol.kt`, `sol/DessinCote.kt`, `sol/DessinVueCamera.kt`, `sol/ImageSol.kt` | Dessin du plan (`OptionsDessin`, `VueSol`, fantôme), vue de côté, vue caméra 3D, export PNG/PDF |
 | `ecrans/DeplacerProjecteur.kt` | `BlocDeplacerProjecteur` (reculer, viser des lux, un diaph, un rapport), `CarteDeplacerSurPlan` |
-| `PlansSol.kt` | Stockage JSON des plans |
+| `PlansSol.kt` | Stockage JSON des plans ; `enregistrer` publie un plan partagé, `appliquerDistant` range ce qui vient des autres |
+| `projet/Reseau.kt` | V6 : le projet ouvert, son moteur, l'état affiché (projets, liens, présences, documents) ; plans partagés (`publierPlan`, `ecouterPlan`, `presencePlan`) |
+| `projet/EcranProjet.kt`, `projet/DossiersProjet.kt` | L'onglet Projet : Plateau, Plans, Dossiers (photos, notes, lieux), Fil ; inviter / rejoindre par QR |
+| `projet/WifiLocal.kt`, `projet/Bluetooth.kt`, `projet/ServiceReseau.kt` | Les tuyaux (mDNS + TCP, GATT) et le service au premier plan |
+| `core/.../reseau/` | Le moteur de synchro, en Kotlin pur ; protocole dans `docs/v6/PROTOCOLE.md` |
 | `core/src/main/kotlin/fr/cellule/core/PlanSol.kt` | `ElementSol`, `TypeElement` (12 types), `PlanSol`, `Sol` |
 | `ecrans/EcranCameras.kt`, `ecrans/QuizCameras.kt` | Fiches : `ModeCameras` APPRENDRE / QUIZ en `ChoixSegmente`, puis dans `Catalogue` un `GenreMateriel` (Caméras / Objectifs / Projecteurs) en `ChoixSegmente` : **deux barres empilées** |
 | `ecrans/EcranJournal.kt` | Carnet : `ModeCarnet` VUES / DEVELOPPEMENTS / TIRAGES en `ChoixSegmente` |
@@ -104,8 +108,8 @@ Tout est sous `app/src/main/kotlin/fr/cellule/app/` sauf mention contraire.
 | `ecrans/EcranMesurer.kt`, `ecrans/EcranEstimer.kt`, `ecrans/EcranFocales.kt` | Posemètre plein cadre (`ModeMesure` Spot / Moyenne / Incident), estimation, exercices de focales |
 
 **Détail de `MainActivity.kt` :**
-- `enum Onglet` : les 8 écrans racine (MESURER, ESTIMER, FOCALES, CARNET, LABO, TABLES,
-  CAMERAS, CINEMA). `plein = true` : pas d'en-tête.
+- `enum Onglet` : les écrans racine (MESURER, ESTIMER, FOCALES, CARNET, LABO, TABLES,
+  REVISER, CAMERAS, CINEMA, PROJET). `plein = true` : pas d'en-tête.
 - `Application()` : l'onglet courant, le lanceur, l'en-tête repliable `EnTeteEcran` et le
   `when (onglet)`.
 - `FeuilleParametres` : apparence, police, version.
