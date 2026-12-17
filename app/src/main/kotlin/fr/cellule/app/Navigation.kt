@@ -37,6 +37,7 @@ internal enum class Univers(val titre: String) {
     APRES("Photo · après la prise"),
     CINEMA("Cinéma · tournage"),
     LUMIERE("Cinéma · lumière"),
+    PROJET("Le projet · à plusieurs"),
     SAVOIR("Apprendre et retrouver")
 }
 
@@ -99,6 +100,12 @@ internal val DESTINATIONS: List<Destination> by lazy {
             "lumiere", Onglet.CINEMA, Univers.LUMIERE, "Lumière", "Lumière", "Les outils du plateau : placer, doser, corriger la lumière.",
             "eclairage outils plateau sommaire", cineVue = "LUMIERE", outil = OUTIL_SOMMAIRE, parent = "cinema", icone = IconeLumiere
         ),
+        /* Le projet à plusieurs : les téléphones de l'équipe reliés entre eux. */
+        Destination("projet", Onglet.PROJET, Univers.PROJET, "Projet", "Projet", "Les téléphones de l'équipe reliés : qui est là, inviter, le réseau.", "reseau equipe partage maillage bluetooth wifi inviter rejoindre qr direct plateau"),
+        Destination("projet-plans", Onglet.PROJET, Univers.PROJET, "Plans partagés", "Partagés", "Le plan de feu à plusieurs, en direct.", "plan de feu partage direct ensemble collaborer", sous = "PROJET:PLANS"),
+        Destination("projet-dossiers", Onglet.PROJET, Univers.PROJET, "Dossiers du projet", "Dossiers", "Repérages : photos, lieux et notes de toute l'équipe.", "reperage photos lieux notes dossier partage", sous = "PROJET:DOSSIERS"),
+        Destination("projet-fil", Onglet.PROJET, Univers.PROJET, "Fil du projet", "Fil", "Les messages de l'équipe, même sans réseau mobile.", "message discussion chat fil equipe", sous = "PROJET:FIL"),
+
         Destination("cine-materiel", Onglet.CINEMA, Univers.CINEMA, "Matériel", "Matériel", "Pellicule ou caméra, objectifs, et ton propre matériel.", "camera capteur pellicule objectif serie mon materiel projecteurs", cineVue = "MATERIEL", parent = "cinema", icone = IconeMateriel),
         lumiere("lum-plan", "PLAN_SOL", PLACER, IconePlanSol, "Plan au sol", "Plan sol", "Le décor vu de dessus : caméras, comédiens, projecteurs, soleil.", "plan de feu implantation carte vue camera 3d deplacer projecteur"),
         lumiere("lum-combien", "PROJECTEUR", PLACER, IconeProjecteur, "Combien j'ai", "Lux", "Les lux et le diaph qu'un projecteur donne à une distance.", "lux eclairement distance diaph projecteur footcandle"),

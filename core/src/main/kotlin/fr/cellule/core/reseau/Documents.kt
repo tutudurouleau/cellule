@@ -143,6 +143,14 @@ class Document(val id: String) {
 
     fun json(): Json.Objet = Json.Objet(entrees.mapValues { it.value.json() })
 
+    /** Une copie figée, à lire depuis un autre fil (l'écran) pendant que le nœud continue. */
+    fun copie(): Document {
+        val d = Document(id)
+        d.entrees.putAll(entrees)
+        d.empreinteCache = empreinteCache
+        return d
+    }
+
     companion object {
         const val META = "meta"
 

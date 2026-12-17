@@ -141,6 +141,16 @@ internal fun icone(nom: String, trace: androidx.compose.ui.graphics.vector.PathB
             )
         }.build()
 
+/** Trois téléphones reliés en triangle : le projet à plusieurs. */
+private val IconeProjet = icone("projet") {
+    moveTo(9.5f, 5f); arcTo(2.5f, 2.5f, 0f, true, true, 14.5f, 5f); arcTo(2.5f, 2.5f, 0f, true, true, 9.5f, 5f); close()
+    moveTo(2.5f, 18.5f); arcTo(2.5f, 2.5f, 0f, true, true, 7.5f, 18.5f); arcTo(2.5f, 2.5f, 0f, true, true, 2.5f, 18.5f); close()
+    moveTo(16.5f, 18.5f); arcTo(2.5f, 2.5f, 0f, true, true, 21.5f, 18.5f); arcTo(2.5f, 2.5f, 0f, true, true, 16.5f, 18.5f); close()
+    moveTo(10.8f, 7.2f); lineTo(6.2f, 16.3f)
+    moveTo(13.2f, 7.2f); lineTo(17.8f, 16.3f)
+    moveTo(7.5f, 18.5f); lineTo(16.5f, 18.5f)
+}
+
 /** Cadre de mise au point : le langage visuel du viseur, pour « Mesurer ». */
 private val IconeMesurer = icone("mesurer") {
     moveTo(4f, 8f); lineTo(4f, 4f); lineTo(8f, 4f)
@@ -238,7 +248,8 @@ internal enum class Onglet(
     TABLES("Tables", "les repères à retenir", IconeTables, false, Teinte.GRIS_CHAUD),
     REVISER("Réviser", "quiz et exercices pour tout retenir", IconeReviser, false, Teinte.LAVANDE),
     CAMERAS("Caméras", "fiches et quiz du matériel de tournage", IconeCameras, false, Teinte.CUIVRE),
-    CINEMA("Cinéma", "tournage, plans et matériel", IconeCinema, true, Teinte.TALLY)
+    CINEMA("Cinéma", "tournage, plans et matériel", IconeCinema, true, Teinte.TALLY),
+    PROJET("Projet", "l'équipe reliée, en direct", IconeProjet, false, Teinte.RESEAU)
 }
 
 class MainActivity : ComponentActivity() {
@@ -263,6 +274,8 @@ private fun Application() {
     val quiz = remember { DepotQuiz(contexte) }
     val cinema = remember { DepotCinema(contexte) }
     val etat = remember { EtatApplication() }
+    /* Le projet à plusieurs se rouvre tout seul s'il était ouvert : les plans partagés restent à jour. */
+    remember { fr.cellule.app.projet.Reseau.charger(contexte) }
     /* Un chrono labo en cours ramène au Labo, par exemple depuis sa notification. */
     var onglet by remember { mutableStateOf(if (Minuteur.enCours) Onglet.LABO else Onglet.MESURER) }
     var parametres by remember { mutableStateOf(false) }
@@ -359,6 +372,7 @@ private fun Application() {
                             Onglet.TABLES -> EcranTables()
                             Onglet.REVISER -> EcranReviser(reglages) { id -> destination(id)?.let(aller) }
                             Onglet.CINEMA -> EcranOngletCinema(reglages, etat, cinema, depot) { parametres = true }
+                            Onglet.PROJET -> fr.cellule.app.projet.EcranProjet(reglages, cinema)
                         }
                     }
                 }

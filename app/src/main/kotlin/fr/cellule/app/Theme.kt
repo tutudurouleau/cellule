@@ -215,6 +215,11 @@ enum class Teinte(val sombre: Accent, val clair: Accent) {
     CUIVRE(
         Accent(Color(0xFFDE9A6B), Color(0xFF2A1508), Color(0xFF45291A), Color(0xFFF8CFB2)),
         Accent(Color(0xFF94502A), Color.White, Color(0xFFF6E0D2), Color(0xFF6E3517))
+    ),
+    /** Le vert du voyant « relié » : le projet à plusieurs. */
+    RESEAU(
+        Accent(Color(0xFF86D49B), Color(0xFF07210F), Color(0xFF1A3A24), Color(0xFFC0EFCB)),
+        Accent(Color(0xFF2E7D45), Color.White, Color(0xFFD7F0DE), Color(0xFF1D5E31))
     )
 }
 

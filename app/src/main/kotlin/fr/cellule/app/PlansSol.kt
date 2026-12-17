@@ -63,9 +63,19 @@ object PlansSol {
     fun enregistrer(p: PlanSol) {
         plans = if (plans.any { it.identifiant == p.identifiant }) plans.map { if (it.identifiant == p.identifiant) p else it } else plans + p
         sauver()
+        /* Un plan partagé au projet : ce qui a changé part aux autres téléphones. */
+        fr.cellule.app.projet.Reseau.publierPlan(p)
+    }
+
+    /** Un plan modifié par un autre téléphone du projet : enregistré sans être renvoyé. */
+    fun appliquerDistant(p: PlanSol) {
+        plans = if (plans.any { it.identifiant == p.identifiant }) plans.map { if (it.identifiant == p.identifiant) p.copy(jourId = it.jourId) else it } else plans + p
+        sauver()
     }
 
     fun supprimer(id: Long) {
+        /* Supprimé chez moi seulement : les autres membres du projet le gardent. */
+        fr.cellule.app.projet.Reseau.detacherPlan(id)
         plans = plans.filterNot { it.identifiant == id }
         sauver()
     }

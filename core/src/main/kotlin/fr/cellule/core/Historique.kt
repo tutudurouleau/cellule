@@ -30,6 +30,12 @@ data class Historique<T>(
         else -> this to courant
     }
 
+    /**
+     * Fait passer un changement venu d'ailleurs (un autre téléphone) dans tout
+     * l'historique : annuler ne défait alors que ses propres gestes.
+     */
+    fun appliquerPartout(f: (T) -> T): Historique<T> = copy(stable = f(stable), passe = passe.map(f), futur = futur.map(f))
+
     fun refaire(courant: T): Pair<Historique<T>, T> {
         val h = valider(courant)
         if (h.futur.isEmpty()) return h to courant

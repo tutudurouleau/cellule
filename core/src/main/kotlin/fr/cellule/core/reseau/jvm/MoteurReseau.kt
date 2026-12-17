@@ -152,9 +152,15 @@ class MoteurReseau(
 
     /** Ouvre le port TCP où les autres se connectent ; rend son numéro. */
     fun ecouter(port: Int = 0): Int {
+        arreterEcoute()
         val s = ServerSocket()
         s.reuseAddress = true
-        s.bind(InetSocketAddress(port))
+        try {
+            s.bind(InetSocketAddress(port))
+        } catch (e: Exception) {
+            /* Port déjà pris : n'importe lequel fera l'affaire, la découverte le dira. */
+            s.bind(InetSocketAddress(0))
+        }
         serveur = s
         Thread({
             while (!arrete && !s.isClosed) {
@@ -170,6 +176,12 @@ class MoteurReseau(
     }
 
     val port: Int get() = serveur?.localPort ?: -1
+
+    /** Ne plus accepter de connexions (hors ligne) ; celles ouvertes restent jusqu'à leur fermeture. */
+    fun arreterEcoute() {
+        runCatching { serveur?.close() }
+        serveur = null
+    }
 
     /** Se connecte à un autre appareil du Wi-Fi local (hors du fil du nœud). */
     fun connecter(hote: String, port: Int) {

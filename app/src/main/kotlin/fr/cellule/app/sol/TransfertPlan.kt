@@ -72,7 +72,7 @@ import java.util.concurrent.Executors
 const val EDITEUR_PC = "https://claude.ai/artifact/R7TiuWoEYZx5MMGkbMg5Ch"
 
 /** Un QR code net, noir sur blanc, de [taille] pixels de côté. */
-private fun qr(texte: String, taille: Int = 900): Bitmap {
+internal fun qr(texte: String, taille: Int = 900): Bitmap {
     val matrice = QRCodeWriter().encode(
         texte, BarcodeFormat.QR_CODE, taille, taille,
         mapOf(EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.L, EncodeHintType.MARGIN to 2)
@@ -189,7 +189,7 @@ internal fun ContenuReceptionPlan(jourId: Long?, surRecu: (PlanSol) -> Unit) {
 
 /** L'aperçu de la caméra, qui lit les QR codes au passage. */
 @Composable
-private fun ScannerQr(surLu: (String) -> Unit) {
+internal fun ScannerQr(surLu: (String) -> Unit) {
     val contexte = LocalContext.current
     val cycle = LocalLifecycleOwner.current
     val executeur = remember { Executors.newSingleThreadExecutor() }

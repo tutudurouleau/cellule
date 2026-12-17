@@ -23,6 +23,20 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!-- Le réseau du projet (V6) : les téléphones du plateau se trouvent sur le
+         Wi-Fi local (mDNS, d'où le verrou multicast) ou en Bluetooth basse
+         consommation, sans serveur ni compte. Le Bluetooth ne sert jamais à
+         localiser : il cherche seulement les téléphones du même projet. -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+    <uses-feature android:name="android.hardware.wifi" android:required="false" />
+
     <!-- La caméra et le capteur d'ambiance sont l'un et l'autre facultatifs :
          l'estimation, le journal et les tables fonctionnent sans eux. -->
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
@@ -71,6 +85,14 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Minuteur de chambre noire : signaux sonores et vibrations à chaque bain et à chaque agitation, écran éteint." />
+        </service>
+        <service
+            android:name=".projet.ServiceReseau"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Réseau local du projet entre téléphones d'une équipe de tournage : recevoir et relayer les plans de feu partagés, écran éteint." />
         </service>
     </application>
 </manifest>
